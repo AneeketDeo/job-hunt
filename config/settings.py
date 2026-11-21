@@ -32,6 +32,19 @@ class Settings(BaseSettings):
     BAYT_USERNAME: Optional[str] = None
     BAYT_PASSWORD: Optional[str] = None
 
+    # Hirist Credentials & Config (hirist.tech)
+    HIRIST_USERNAME: Optional[str] = None
+    HIRIST_PASSWORD: Optional[str] = None
+    HIRIST_BASE_URL: str = "https://www.hirist.tech"
+
+    # Other Supported Portals
+    INDEED_USERNAME: Optional[str] = None
+    INDEED_PASSWORD: Optional[str] = None
+    CUTSHORT_USERNAME: Optional[str] = None
+    CUTSHORT_PASSWORD: Optional[str] = None
+    WELLFOUND_USERNAME: Optional[str] = None
+    WELLFOUND_PASSWORD: Optional[str] = None
+
     # Browser Automation Settings
     HEADLESS: bool = True
     BROWSER_TIMEOUT_MS: int = 45000

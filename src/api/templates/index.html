@@ -73,6 +73,10 @@
                     <span class="w-2 h-2 rounded-full bg-slate-500" id="bayt-dot"></span>
                     <span>Bayt</span>
                 </div>
+                <div id="hirist-auth-badge" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-800 border border-slate-700 text-slate-400 flex items-center space-x-1">
+                    <span class="w-2 h-2 rounded-full bg-slate-500" id="hirist-dot"></span>
+                    <span>Hirist</span>
+                </div>
                 <div id="gulf-badge" class="px-3 py-1 rounded-full text-xs font-semibold bg-blue-500/10 border border-blue-500/30 text-blue-400 flex items-center space-x-1.5">
                     <i class="fa-regular fa-clock"></i>
                     <span id="gulf-status-text">Gulf Window</span>
@@ -289,6 +293,21 @@
                             </div>
                         </div>
                         <button onclick="switchTab('admin-portals')" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 rounded-lg text-[10px] font-medium transition">
+                            SSO
+                        </button>
+                    </div>
+
+                    <div class="p-3.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between">
+                        <div class="flex items-center space-x-2.5">
+                            <div class="w-9 h-9 rounded-lg bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400">
+                                <i class="fa-solid fa-code text-sm"></i>
+                            </div>
+                            <div>
+                                <div class="text-[11px] text-slate-400 font-semibold">Hirist.tech</div>
+                                <div id="dash-hirist-name" class="text-xs font-bold text-white">Checking...</div>
+                            </div>
+                        </div>
+                        <button onclick="switchTab('admin-portals')" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 rounded-lg text-[10px] font-medium transition">
                             SSO
                         </button>
                     </div>
@@ -546,14 +565,14 @@
                         <div>
                             <div class="flex items-center space-x-2.5">
                                 <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 tracking-wider uppercase font-mono">Flagship Primary Engine</span>
-                                <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">Multi-Portal: Naukri · Cutshort · Indeed · Wellfound</span>
+                                <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">Multi-Portal: Naukri · Cutshort · Indeed · Wellfound · Hirist</span>
                                 <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-purple-500/10 text-purple-400 border border-purple-500/20">Adaptive ATS: Enabled</span>
                             </div>
                             <h2 class="text-2xl font-black text-white tracking-tight mt-1 flex items-center space-x-2">
                                 <span>Autonomous Multi-Portal Auto-Apply Engine & Autopilot</span>
                             </h2>
                             <p class="text-xs text-slate-400 mt-0.5">
-                                Continuously aggregates fresh GenAI, LLM, and Agentic roles across Naukri, Cutshort, Indeed India & Wellfound (&le; 20 days) and applies adaptively via Path 1, Path 2, or Path 3 (External ATS).
+                                Continuously aggregates fresh GenAI, LLM, and Agentic roles across Naukri, Cutshort, Indeed India, Wellfound &amp; Hirist.tech (&le; 20 days) and applies adaptively via Path 1, Path 2, or Path 3 (External ATS).
                             </p>
                         </div>
                         <div class="flex items-center space-x-2 shrink-0">
@@ -705,7 +724,7 @@
                                 Timeframe: &le; 20 Days
                             </span>
                             <span class="px-2.5 py-1 rounded-full bg-blue-500/10 border border-blue-500/30 text-blue-400 font-semibold">
-                                Multi-Portal: Naukri · Cutshort · Indeed · Wellfound
+                                Multi-Portal: Naukri · Cutshort · Indeed · Wellfound · Hirist
                             </span>
                         </div>
                     </div>
@@ -729,6 +748,10 @@
                             <label class="flex items-center space-x-1.5 cursor-pointer bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-800 hover:border-purple-500/40">
                                 <input type="checkbox" id="portal-wellfound" checked class="rounded bg-slate-950 border-slate-700 text-purple-600 focus:ring-0">
                                 <span class="text-xs font-semibold text-purple-400">Wellfound</span>
+                            </label>
+                            <label class="flex items-center space-x-1.5 cursor-pointer bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-800 hover:border-amber-500/40">
+                                <input type="checkbox" id="portal-hirist" checked class="rounded bg-slate-950 border-slate-700 text-amber-600 focus:ring-0">
+                                <span class="text-xs font-semibold text-amber-400">Hirist</span>
                             </label>
                         </div>
                         <span class="text-[10px] text-slate-500">Autonomous adaptive execution across selected portals</span>
@@ -933,6 +956,7 @@
                                 <option value="indeed">Indeed India</option>
                                 <option value="cutshort">Cutshort</option>
                                 <option value="wellfound">Wellfound</option>
+                                <option value="hirist">Hirist (hirist.tech)</option>
                             </select>
                         </div>
 
@@ -1529,6 +1553,63 @@
                             <button onclick="importSso('wellfound')" class="w-full py-1.5 bg-purple-600 hover:bg-purple-500 text-white rounded text-xs font-semibold">Import & Save Wellfound Session</button>
                         </div>
                     </div>
+
+                    <!-- Hirist.tech Portal SSO Hub -->
+                    <div class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+                        <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+                            <div class="flex items-center space-x-2 text-sm font-semibold text-amber-400">
+                                <i class="fa-solid fa-briefcase"></i>
+                                <span>Hirist.tech SSO Hub</span>
+                            </div>
+                            <span id="hirist-session-pill" class="text-[10px] px-2.5 py-1 rounded-full font-bold bg-slate-800 text-slate-400">Checking...</span>
+                        </div>
+
+                        <!-- SSO Profile Details Extracted -->
+                        <div class="p-3.5 rounded-lg bg-slate-950 border border-slate-800 text-xs space-y-1.5">
+                            <div class="flex justify-between items-center">
+                                <span class="text-slate-400">SSO Candidate:</span>
+                                <span id="hirist-sso-name" class="font-bold text-white">Not logged in</span>
+                            </div>
+                            <div class="flex justify-between items-center">
+                                <span class="text-slate-400">Registered Email:</span>
+                                <span id="hirist-sso-email" class="font-mono text-cyan-400">N/A</span>
+                            </div>
+                            <div class="flex justify-between items-center">
+                                <span class="text-slate-400">Active Cookies:</span>
+                                <span id="hirist-sso-cookies" class="text-amber-400">0 cookies</span>
+                            </div>
+                            <div class="flex justify-between items-center">
+                                <span class="text-slate-400">Last Synced:</span>
+                                <span id="hirist-sso-time" class="text-slate-500">Never</span>
+                            </div>
+                        </div>
+
+                        <!-- SSO Actions -->
+                        <div class="space-y-2 pt-1">
+                            <button id="btn-hirist-sso" onclick="launchSso('hirist')" class="w-full py-2.5 bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white rounded-lg text-xs font-semibold flex items-center justify-center space-x-2 transition shadow-md shadow-amber-600/20">
+                                <i class="fa-brands fa-google text-sm"></i>
+                                <span>Launch Hirist SSO Login (Google / Email)</span>
+                            </button>
+                            <div class="flex space-x-2">
+                                <button onclick="verifySso('hirist')" class="flex-1 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-lg text-[11px] font-medium flex items-center justify-center space-x-1.5 transition">
+                                    <i class="fa-solid fa-arrows-rotate text-amber-400"></i>
+                                    <span>Verify Session Health</span>
+                                </button>
+                                <button onclick="toggleElement('hirist-import-panel')" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-400 border border-slate-700 rounded-lg text-[11px] font-medium transition">
+                                    <i class="fa-solid fa-file-import"></i>
+                                    <span>Import JSON</span>
+                                </button>
+                            </div>
+                            <span class="text-[10px] text-slate-500 block">Opens Hirist.tech login. Sign in with Google or Email; your session cookies are captured automatically.</span>
+                        </div>
+
+                        <!-- Collapsible Cookie Importer -->
+                        <div id="hirist-import-panel" class="hidden p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-2 text-xs">
+                            <label class="block text-slate-400">Paste Cookies / StorageState JSON:</label>
+                            <textarea id="hirist-import-json" rows="3" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 font-mono text-[10px] text-slate-300" placeholder='{"cookies": [...]} or [{"name": "...", "value": "..."}]'></textarea>
+                            <button onclick="importSso('hirist')" class="w-full py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded text-xs font-semibold">Import & Save Hirist Session</button>
+                        </div>
+                    </div>
                 </div>
 
                 <!-- Compensation & Relocation Parameters -->
@@ -1860,6 +1941,7 @@
                 updateBadge('cutshort', data.cutshort_authenticated, data.cutshort_sso);
                 updateBadge('wellfound', data.wellfound_authenticated, data.wellfound_sso);
                 updateBadge('bayt', data.bayt_authenticated, data.bayt_sso);
+                updateBadge('hirist', data.hirist_authenticated, data.hirist_sso);
 
                 // Update dashboard SSO cards
                 const updateDashCard = (platform, isAuth, ssoInfo, colorClass = 'text-emerald-400') => {
@@ -1881,6 +1963,7 @@
                 updateDashCard('cutshort', data.cutshort_authenticated, data.cutshort_sso, 'text-indigo-400');
                 updateDashCard('wellfound', data.wellfound_authenticated, data.wellfound_sso, 'text-purple-400');
                 updateDashCard('bayt', data.bayt_authenticated, data.bayt_sso, 'text-cyan-400');
+                updateDashCard('hirist', data.hirist_authenticated, data.hirist_sso, 'text-amber-400');
 
                 document.getElementById('system-activity-log').innerText = JSON.stringify(data, null, 2);
             } catch (err) {
@@ -1991,6 +2074,7 @@
                 updatePortalCard('indeed', data.indeed_has_session, data.indeed_sso);
                 updatePortalCard('cutshort', data.cutshort_has_session, data.cutshort_sso);
                 updatePortalCard('wellfound', data.wellfound_has_session, data.wellfound_sso);
+                updatePortalCard('hirist', data.hirist_has_session, data.hirist_sso);
             } catch (err) {
                 console.error("Failed loading portal settings:", err);
             }
@@ -2664,10 +2748,10 @@
             const excludedList = rawExc.split(',').map(s => s.trim()).filter(Boolean);
 
             // Read selected portals
-            const selectedPortals = ['naukri', 'cutshort', 'indeed', 'wellfound']
+            const selectedPortals = ['naukri', 'cutshort', 'indeed', 'wellfound', 'hirist']
                 .filter(p => document.getElementById(`portal-${p}`)?.checked);
             if (selectedPortals.length === 0) {
-                alert("Please select at least one active portal (Naukri, Indeed, Cutshort, or Wellfound).");
+                alert("Please select at least one active portal (Naukri, Indeed, Cutshort, Wellfound, or Hirist).");
                 btn.disabled = false;
                 return;
             }
@@ -2836,7 +2920,7 @@
                 // Portal dropdown
                 if (portalFilter !== 'all') {
                     const p = portalFilter.toLowerCase();
-                    const src = (j.source || j.portal || (j.job_id?.startsWith('ind_') ? 'indeed' : j.job_id?.startsWith('cs_') ? 'cutshort' : j.job_id?.startsWith('wf_') ? 'wellfound' : j.url?.includes('indeed') ? 'indeed' : j.url?.includes('cutshort') ? 'cutshort' : j.url?.includes('wellfound') ? 'wellfound' : 'naukri')).toLowerCase();
+                    const src = (j.source || j.portal || (j.job_id?.startsWith('ind_') ? 'indeed' : j.job_id?.startsWith('cs_') ? 'cutshort' : j.job_id?.startsWith('wf_') ? 'wellfound' : j.job_id?.startsWith('hirist_') ? 'hirist' : j.url?.includes('indeed') ? 'indeed' : j.url?.includes('cutshort') ? 'cutshort' : j.url?.includes('wellfound') ? 'wellfound' : j.url?.includes('hirist') ? 'hirist' : 'naukri')).toLowerCase();
                     if (src !== p) return false;
                 }
 
@@ -2974,11 +3058,12 @@
                 }
 
                 // Portal Source badge
-                const portalSource = j.source || (j.job_id && j.job_id.startsWith('ind_') ? 'indeed' : j.job_id && j.job_id.startsWith('cs_') ? 'cutshort' : j.job_id && j.job_id.startsWith('wf_') ? 'wellfound' : 'naukri');
+                const portalSource = j.source || (j.job_id && j.job_id.startsWith('ind_') ? 'indeed' : j.job_id && j.job_id.startsWith('cs_') ? 'cutshort' : j.job_id && j.job_id.startsWith('wf_') ? 'wellfound' : j.job_id && j.job_id.startsWith('hirist_') ? 'hirist' : (j.url && j.url.includes('hirist')) ? 'hirist' : 'naukri');
                 let portalBadge = '<span class="text-[9px] px-1.5 py-0.2 rounded font-mono bg-blue-500/15 text-blue-300 border border-blue-500/30">Naukri</span>';
                 if (portalSource === 'indeed') portalBadge = '<span class="text-[9px] px-1.5 py-0.2 rounded font-mono bg-sky-500/15 text-sky-300 border border-sky-500/30">Indeed</span>';
                 else if (portalSource === 'cutshort') portalBadge = '<span class="text-[9px] px-1.5 py-0.2 rounded font-mono bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">Cutshort</span>';
                 else if (portalSource === 'wellfound') portalBadge = '<span class="text-[9px] px-1.5 py-0.2 rounded font-mono bg-purple-500/15 text-purple-300 border border-purple-500/30">Wellfound</span>';
+                else if (portalSource === 'hirist') portalBadge = '<span class="text-[9px] px-1.5 py-0.2 rounded font-mono bg-amber-500/15 text-amber-300 border border-amber-500/30">Hirist</span>';
 
                 // Mode badge
                 const modeBadge = j.dry_run
@@ -3416,7 +3501,10 @@
 
         async function toggleCronAutopilot() {
             try {
-                const res = await fetch('/api/cron/toggle', { method: 'POST' });
+                const selectedPortals = ['naukri', 'cutshort', 'indeed', 'wellfound', 'hirist']
+                    .filter(p => document.getElementById(`portal-${p}`)?.checked);
+                const portalsQuery = selectedPortals.length ? `?portals=${encodeURIComponent(selectedPortals.join(','))}` : '';
+                const res = await fetch(`/api/cron/toggle${portalsQuery}`, { method: 'POST' });
                 const data = await res.json();
                 alert(`Autopilot: ${data.message || data.status}`);
                 await fetchCronStatus();
@@ -3436,7 +3524,7 @@
             try {
                 const mode = document.getElementById('scrape-exec-mode')?.value || 'submit';
                 const isDryRun = (!_liveModeActive && mode === 'dry_run');
-                const selectedPortals = ['naukri', 'cutshort', 'indeed', 'wellfound']
+                const selectedPortals = ['naukri', 'cutshort', 'indeed', 'wellfound', 'hirist']
                     .filter(p => document.getElementById(`portal-${p}`)?.checked);
                 const portalsParam = selectedPortals.length ? selectedPortals.join(',') : 'naukri';
                 const res = await fetch(`/api/cron/run-now?dry_run=${isDryRun}&portals=${portalsParam}`, { method: 'POST' });

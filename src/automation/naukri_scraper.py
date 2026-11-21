@@ -187,6 +187,7 @@ class NaukriJobScraper:
         dry_run: bool = True,
         target_location: str = "Pune, India",
         excluded_companies: Optional[List[str]] = None,
+        **kwargs,
     ) -> Dict[str, Any]:
         """Complete Autonomous Cycle: Scrape fresh listings (<= 20d), filter excluded companies,
 

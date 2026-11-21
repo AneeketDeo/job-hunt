@@ -22,6 +22,7 @@ SUITES = [
     ("Live Mode vs Dry Run", PROJECT_ROOT / "tests" / "test_live_mode.py"),
     ("Error Retry & Scrapers", PROJECT_ROOT / "tests" / "test_error_retry.py"),
     ("Portal SSO & UI Elements", PROJECT_ROOT / "tests" / "test_portal_sso_ui.py"),
+    ("Hirist & Multi-Portal Filtering", PROJECT_ROOT / "tests" / "test_hirist_and_portal_filter.py"),
 ]
 
 

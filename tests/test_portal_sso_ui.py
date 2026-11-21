@@ -76,8 +76,8 @@ def test_sso_cards():
     with open(html_file, "r", encoding="utf-8") as f:
         html = f.read()
 
-    portals = ["naukri", "bayt", "indeed", "cutshort", "wellfound"]
-    print("\n--- Verifying SSO Hub Cards (All 5 Portals) ---")
+    portals = ["naukri", "bayt", "indeed", "cutshort", "wellfound", "hirist"]
+    print("\n--- Verifying SSO Hub Cards (All 6 Portals) ---")
     for p in portals:
         btn_match = f"btn-{p}-sso" in html or f"launchsso('{p}')" in html.lower() or f'sso("{p}")' in html.lower()
         print(f"[{p}] SSO button present: {btn_match}")
@@ -90,7 +90,7 @@ def test_portal_checkboxes():
     with open(html_file, "r", encoding="utf-8") as f:
         html = f.read()
 
-    active_portals = ["naukri", "cutshort", "indeed", "wellfound"]
+    active_portals = ["naukri", "cutshort", "indeed", "wellfound", "hirist"]
     print("\n--- Verifying Auto-Apply Portal Checkboxes ---")
     for p in active_portals:
         chk_match = f'id="portal-{p}"' in html

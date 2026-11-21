@@ -160,6 +160,36 @@ class SSOManager:
                 ".user-headline",
             ],
         },
+        "hirist": {
+            "name": "Hirist (hirist.tech)",
+            "login_url": "https://www.hirist.tech/login",
+            "profile_url": "https://www.hirist.tech/candidate/profile",
+            "success_url_patterns": ["candidate", "profile", "feed", "dashboard", "applied", "hirist.tech"],
+            "auth_cookies": ["token", "jwt", "session", "user_id", "connect.sid", "_hirist_session", "is_logged_in"],
+            "name_selectors": [
+                ".candidate-name",
+                ".user-name",
+                ".profile-name",
+                "h1.name",
+                "div.user-details h1",
+                "[data-testid='candidate-name']",
+                ".header-profile-name",
+                "h1",
+            ],
+            "email_selectors": [
+                ".candidate-email",
+                ".user-email",
+                "input[type='email']",
+                ".email-id",
+            ],
+            "title_selectors": [
+                ".candidate-headline",
+                ".designation",
+                ".current-designation",
+                "p.title",
+                "h2",
+            ],
+        },
     }
 
     def __init__(self, platform_name: str):
@@ -585,7 +615,7 @@ if __name__ == "__main__":
         asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
     parser = argparse.ArgumentParser(description="Interactive SSO Session Launcher for Multi-Portal Job Platforms")
-    parser.add_argument("--platform", choices=["naukri", "bayt", "indeed", "cutshort", "wellfound"], default="naukri", help="Target platform for SSO login")
+    parser.add_argument("--platform", choices=["naukri", "bayt", "indeed", "cutshort", "wellfound", "hirist"], default="naukri", help="Target platform for SSO login")
     parser.add_argument("--timeout", type=int, default=300, help="Timeout in seconds")
     args = parser.parse_args()
 

@@ -222,6 +222,7 @@ async def get_system_status():
     indeed_mgr = SSOManager("indeed")
     cutshort_mgr = SSOManager("cutshort")
     wellfound_mgr = SSOManager("wellfound")
+    hirist_mgr = SSOManager("hirist")
 
     return {
         "status": "operational",
@@ -239,6 +240,8 @@ async def get_system_status():
         "cutshort_sso": cutshort_mgr.get_sso_info(),
         "wellfound_authenticated": wellfound_mgr.has_session(),
         "wellfound_sso": wellfound_mgr.get_sso_info(),
+        "hirist_authenticated": hirist_mgr.has_session(),
+        "hirist_sso": hirist_mgr.get_sso_info(),
         "candidate": {
             "title": "Principal GenAI / Agentic Systems Engineer",
             "experience": "3 Years",
@@ -321,6 +324,7 @@ async def get_portal_settings():
     indeed_mgr = SSOManager("indeed")
     cutshort_mgr = SSOManager("cutshort")
     wellfound_mgr = SSOManager("wellfound")
+    hirist_mgr = SSOManager("hirist")
 
     return {
         "naukri_username": settings.NAUKRI_USERNAME or "",
@@ -337,6 +341,10 @@ async def get_portal_settings():
         "cutshort_sso": cutshort_mgr.get_sso_info(),
         "wellfound_has_session": wellfound_mgr.has_session(),
         "wellfound_sso": wellfound_mgr.get_sso_info(),
+        "hirist_username": getattr(settings, "HIRIST_USERNAME", "") or "",
+        "hirist_password": getattr(settings, "HIRIST_PASSWORD", "") or "",
+        "hirist_has_session": hirist_mgr.has_session(),
+        "hirist_sso": hirist_mgr.get_sso_info(),
         "gulf_window_start": settings.GULF_WINDOW_START_HOUR,
         "gulf_window_end": settings.GULF_WINDOW_END_HOUR,
         "current_offer_lpa": comp_data.get("india", {}).get("current_offer", 14.0),
@@ -660,6 +668,28 @@ async def _execute_scrape_and_apply(
             logger.error(f"[API] Wellfound apply cycle error: {e}")
             all_results["wellfound"] = {"status": "error", "message": str(e)}
 
+    # 5. Hirist (hirist.tech)
+    if "hirist" in selected:
+        try:
+            from src.automation.hirist_scraper import HiristJobScraper
+            hirist_scraper = HiristJobScraper(headless=True)
+            res = await hirist_scraper.run_autonomous_apply_cycle(
+                max_jobs_to_apply=limit,
+                max_age_days=max_age,
+                dry_run=dry_run,
+                target_location=location,
+                excluded_companies=excluded_companies,
+            )
+            all_results["hirist"] = res
+            total_scraped += res.get("jobs_scraped", 0)
+            total_skipped += res.get("already_applied_skipped", 0)
+            total_excluded += res.get("excluded_companies_skipped", 0)
+            total_applied += res.get("jobs_targeted", 0)
+            all_executions.extend(res.get("applications_executed", []))
+        except Exception as e:
+            logger.error(f"[API] Hirist apply cycle error: {e}")
+            all_results["hirist"] = {"status": "error", "message": str(e)}
+
     return {
         "status": "cycle_completed",
         "portals_run": selected,
@@ -841,6 +871,8 @@ async def _execute_retry_failed_jobs(dry_run: bool) -> Dict[str, Any]:
             portal = "indeed"
         elif source == "wellfound" or job_id.startswith("wf_") or "wellfound.com" in job_url.lower():
             portal = "wellfound"
+        elif source == "hirist" or job_id.startswith("hirist_") or "hirist.tech" in job_url.lower() or "hirist.com" in job_url.lower():
+            portal = "hirist"
         else:
             portal = "naukri"
 
@@ -998,12 +1030,13 @@ async def get_cron_status_api():
 
 
 @app.post("/api/cron/toggle")
-async def toggle_cron_api():
+async def toggle_cron_api(portals: Optional[str] = None):
     """Start or stop the 1-hour autonomous background scraper cron."""
     if hourly_cron_service.is_running:
         res = hourly_cron_service.stop()
     else:
-        res = hourly_cron_service.start()
+        portals_list = [p.strip().lower() for p in portals.split(",") if p.strip()] if portals else None
+        res = hourly_cron_service.start(portals=portals_list)
     return res
 
 
@@ -1039,6 +1072,7 @@ async def get_sso_status_api():
         "indeed": SSOManager("indeed").get_sso_info(),
         "cutshort": SSOManager("cutshort").get_sso_info(),
         "wellfound": SSOManager("wellfound").get_sso_info(),
+        "hirist": SSOManager("hirist").get_sso_info(),
     }
 
 

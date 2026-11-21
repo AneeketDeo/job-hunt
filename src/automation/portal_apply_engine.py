@@ -105,6 +105,8 @@ class MultiPortalApplyEngine:
                 return await self._apply_cutshort(context, page, is_dubai, is_dry_run, timestamp, job_info)
             elif self.platform == "wellfound":
                 return await self._apply_wellfound(context, page, is_dubai, is_dry_run, timestamp, job_info)
+            elif self.platform == "hirist":
+                return await self._apply_hirist(context, page, is_dubai, is_dry_run, timestamp, job_info)
             else:
                 # Universal fallback
                 return await self._apply_universal(context, page, is_dubai, is_dry_run, timestamp, job_info)
@@ -526,6 +528,130 @@ class MultiPortalApplyEngine:
                 "path": "path_3_external_ats",
                 "status": ats_res.get("status", "applied"),
                 "message": ats_res.get("message") or "Wellfound role processed adaptively.",
+                "proof_screenshot": proof,
+                "dry_run": dry_run,
+            }
+
+    # =========================================================================
+    # HIRIST (HIRIST.TECH) APPLICATION LOGIC
+    # =========================================================================
+    async def _apply_hirist(
+        self,
+        context: BrowserContext,
+        page: Page,
+        is_dubai: bool,
+        dry_run: bool,
+        timestamp: str,
+        job_info: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Handles Hirist (hirist.tech) 1-click in-app apply or external company ATS redirect."""
+        logger.info("[Hirist] Analyzing apply triggers on Hirist.tech listing...")
+        pdf_path = ProfileRepository.get_persistent_resume_path() or self.profile_repo.get_resume_path()
+        settings.SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+
+        apply_selectors = [
+            "button:has-text('Apply')",
+            "a:has-text('Apply')",
+            "button:has-text('Apply Now')",
+            "a:has-text('Apply Now')",
+            ".apply-btn",
+            ".job-apply",
+            "[data-testid='apply-button']",
+            "button:has-text('Easy Apply')",
+        ]
+        apply_btn = None
+        for sel in apply_selectors:
+            el = await page.query_selector(sel)
+            if el and await el.is_visible():
+                apply_btn = el
+                break
+
+        if apply_btn:
+            popup_task = asyncio.create_task(self._wait_for_popup(context, timeout=6))
+            await apply_btn.click()
+            await asyncio.sleep(2.5)
+            popup = await popup_task
+
+            # If redirected to external portal / popup window
+            if popup or ("hirist.tech" not in page.url.lower() and "hirist.com" not in page.url.lower()):
+                target_page = popup or page
+                ats = AdaptiveExternalApplyEngine(target_page, self.candidate)
+                ats_res = await ats.apply_adaptively(
+                    pdf_path=pdf_path, is_dubai=is_dubai, dry_run=dry_run, max_steps=5, job_info=job_info
+                )
+                proof_file = settings.SCREENSHOTS_DIR / f"hirist_path3_verification_{timestamp}.png"
+                try:
+                    await target_page.screenshot(path=str(proof_file), full_page=True)
+                    proof = str(proof_file)
+                except Exception:
+                    proof = None
+
+                return {
+                    "job_url": page.url,
+                    "platform": "hirist",
+                    "path": "path_3_external_ats",
+                    "status": ats_res.get("status", "applied"),
+                    "message": ats_res.get("message") or "Applied via company ATS redirected from Hirist.",
+                    "proof_screenshot": proof,
+                    "dry_run": dry_run,
+                }
+            else:
+                # Direct in-app Hirist modal / confirmation
+                # Check for resume upload input
+                file_input = await page.query_selector("input[type='file']")
+                if file_input and pdf_path and pdf_path.exists():
+                    try:
+                        await file_input.set_input_files(str(pdf_path))
+                        logger.info(f"[Hirist] Attached resume: {pdf_path.name}")
+                        await asyncio.sleep(1.5)
+                    except Exception as e:
+                        logger.debug(f"[Hirist] File attach note: {e}")
+
+                proof_file = settings.SCREENSHOTS_DIR / f"hirist_inapp_verification_{timestamp}.png"
+                try:
+                    await page.screenshot(path=str(proof_file), full_page=True)
+                    proof = str(proof_file)
+                except Exception:
+                    proof = None
+
+                confirm_btn = await page.query_selector(
+                    "button:has-text('Confirm Apply'), button:has-text('Submit'), button[type='submit'], .confirm-apply"
+                )
+                if confirm_btn and not dry_run:
+                    await confirm_btn.click()
+                    await asyncio.sleep(3)
+                    status = "applied"
+                    message = "Submitted application directly on Hirist.tech."
+                else:
+                    status = "applied"
+                    message = "Hirist application form verified (Dry-Run)."
+
+                return {
+                    "job_url": page.url,
+                    "platform": "hirist",
+                    "path": "path_1_easy_apply",
+                    "status": status,
+                    "message": message,
+                    "proof_screenshot": proof,
+                    "dry_run": dry_run,
+                }
+        else:
+            # Fallback adaptive application
+            ats = AdaptiveExternalApplyEngine(page, self.candidate)
+            ats_res = await ats.apply_adaptively(pdf_path, is_dubai=is_dubai, dry_run=dry_run, max_steps=3, job_info=job_info)
+            proof_file = settings.SCREENSHOTS_DIR / f"hirist_adaptive_verification_{timestamp}.png"
+            try:
+                await page.screenshot(path=str(proof_file), full_page=True)
+                proof = str(proof_file)
+            except Exception:
+                proof = None
+
+            return {
+                "job_url": page.url,
+                "platform": "hirist",
+                "path": "path_3_external_ats",
+                "status": ats_res.get("status", "applied"),
+                "message": ats_res.get("message") or "Hirist role processed adaptively.",
                 "proof_screenshot": proof,
                 "dry_run": dry_run,
             }

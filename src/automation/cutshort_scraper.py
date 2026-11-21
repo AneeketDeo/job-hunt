@@ -141,31 +141,52 @@ class CutshortJobScraper:
     async def run_autonomous_apply_cycle(
         self,
         max_jobs_to_apply: int = 5,
+        max_age_days: int = 20,
         dry_run: bool = True,
+        target_location: str = "Pune, India",
+        excluded_companies: Optional[List[str]] = None,
+        **kwargs,
     ) -> Dict[str, Any]:
         """Scrape Cutshort and apply via Path 3 Adaptive Engine."""
+        repo = ProfileRepository()
+        if excluded_companies is None:
+            excluded_companies = repo.get_excluded_companies()
+
         ledger = self.load_ledger()
         scraped = await self.scrape_jobs()
         
         unapplied = []
+        excluded_skipped_count = 0
+        already_applied_count = 0
+
         for j in scraped:
             jid = j["job_id"]
             if jid in ledger:
                 entry = ledger[jid]
                 s = entry.get("status", "")
                 if s in ("applied", "submitted"):
+                    already_applied_count += 1
                     continue
                 if s in ("failed", "error"):
                     retry_count = entry.get("retry_count", 0)
                     if retry_count >= 3:
+                        already_applied_count += 1
                         continue
                     j["retry_count"] = retry_count
                 else:
+                    already_applied_count += 1
                     continue
+
+            if excluded_companies and ProfileRepository.is_company_excluded(j.get("company", ""), excluded_companies):
+                excluded_skipped_count += 1
+                logger.info(f"[Cutshort EXCLUDED] Skipping '{j.get('title')}' @ '{j.get('company')}'")
+                continue
+
             unapplied.append(j)
+
         apply_queue = unapplied[:max_jobs_to_apply]
         
-        logger.info(f"[Cutshort] Scraped={len(scraped)}, Unapplied={len(unapplied)}, Queue={len(apply_queue)}")
+        logger.info(f"[Cutshort] Scraped={len(scraped)}, Unapplied={len(unapplied)}, Queue={len(apply_queue)}, Excluded={excluded_skipped_count}")
         
         apply_engine = NaukriAutoApplyEngine(headless=self.headless, dry_run=dry_run)
         applied_results = []
@@ -181,7 +202,7 @@ class CutshortJobScraper:
             try:
                 result = await apply_engine.apply_to_job(
                     job_url=job["url"],
-                    location="Pune, India",
+                    location=target_location,
                     dry_run=dry_run,
                 )
                 res_status = result.get("status", "applied")
@@ -229,7 +250,8 @@ class CutshortJobScraper:
             "status": "cycle_completed",
             "source": "cutshort",
             "jobs_scraped": len(scraped),
-            "already_applied_skipped": len(scraped) - len(unapplied),
+            "already_applied_skipped": already_applied_count,
+            "excluded_companies_skipped": excluded_skipped_count,
             "jobs_targeted": len(apply_queue),
             "applications_executed": applied_results,
             "dry_run": dry_run,

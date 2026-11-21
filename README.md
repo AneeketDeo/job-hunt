@@ -19,6 +19,10 @@ An enterprise-grade, autonomous, multi-agent AI command center and web applicati
   - **Indeed:** Headless session restoration, Easy Apply sequence, and external portal redirect navigation.
   - **Cutshort:** Indian high-signal startup auto-apply engine with profile sync.
   - **Wellfound (AngelList):** Startup & global remote auto-apply with compensation filtering.
+  - **Hirist.tech:** Premium tech career portal scraper, automated in-app 1-click apply, persistent resume attachment, and external company ATS navigation.
+- **🎯 Dynamic Multi-Portal Filter & Checkbox Selector:**
+  - Full modular execution control via the Command Center UI: activate or isolate any subset of supported portals (`Naukri`, `Cutshort`, `Indeed`, `Wellfound`, `Hirist`) with zero runtime crashes or argument mismatch errors.
+  - Granular blacklist filtering with automatic company name matching across all portals.
 - **⚡ Path 3 Adaptive External ATS Engine:**
   - Seamlessly handles external redirects from job boards into **Workday (`myworkdayjobs.com`)**, **Lever**, **Greenhouse**, and custom proprietary company ATS portals.
   - Automatic input matching (Full Name, Phone, Email, Experience, Notice Period, Current & Expected CTC, Residency status, Relocation readiness).
@@ -61,7 +65,7 @@ Job Hunt Orchestrator
 │   ├── automation/             # Playwright browser engines, scrapers, and cron orchestrators
 │   │   ├── browser_factory.py  # Stealth browser context & session manager
 │   │   ├── ats_engine.py       # Adaptive ATS & Workday external form engine
-│   │   ├── portal_apply_engine.py # Multi-portal apply coordinator (Indeed, Cutshort, Wellfound)
+│   │   ├── portal_apply_engine.py # Multi-portal apply coordinator (Indeed, Cutshort, Wellfound, Hirist)
 │   │   ├── naukri_apply_engine.py # Naukri.com auto-apply & external redirect handler
 │   │   ├── freshness_cron.py   # Module 1: Algorithmic Freshness (Naukri & Bayt)
 │   │   ├── hourly_apply_cron.py# Scheduled autonomous application batch runner
@@ -70,6 +74,7 @@ Job Hunt Orchestrator
 │   │   ├── indeed_scraper.py   # Indeed job scraper & ledger sync
 │   │   ├── naukri_scraper.py   # Naukri job scraper & ledger sync
 │   │   ├── wellfound_scraper.py# Wellfound job scraper & ledger sync
+│   │   ├── hirist_scraper.py   # Hirist.tech job scraper & ledger sync
 │   │   └── pending_questions_manager.py # Human-in-the-loop screening question store
 │   ├── agents/                 # LangGraph & CrewAI workflows
 │   │   ├── lead_generator/     # Module 2: Apollo/Hunter + Google Sheets CRM agent
@@ -82,6 +87,7 @@ Job Hunt Orchestrator
 ├── Dockerfile.freshness        # Containerized headless Playwright runner
 ├── docker-compose.freshness.yml# Persistent multi-container orchestration
 ├── login_bayt_sso.bat          # Desktop SSO launcher for Bayt.com
+├── login_hirist_sso.bat        # Desktop SSO launcher for Hirist.tech
 ├── login_naukri_sso.bat        # Desktop SSO launcher for Naukri.com
 ├── start_mobile_orchestrator.bat # Mobile access & Cloudflare Tunnel launcher
 ├── requirements.txt            # Production dependencies

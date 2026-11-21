@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from config.settings import settings
 from src.core.logger import logger
@@ -88,6 +88,22 @@ async def _execute_scraper_cycle(dry_run: bool, portals: list = None) -> Dict[st
             logger.warning(f"[CRON] Wellfound cycle failed: {e}")
             all_results["wellfound"] = {"status": "error", "message": str(e)}
 
+    # Hirist
+    if "hirist" in portals:
+        try:
+            from src.automation.hirist_scraper import HiristJobScraper
+            hirist_scraper = HiristJobScraper(headless=True)
+            hirist_result = await hirist_scraper.run_autonomous_apply_cycle(
+                max_jobs_to_apply=5, dry_run=dry_run
+            )
+            all_results["hirist"] = hirist_result
+            total_scraped += hirist_result.get("jobs_scraped", 0)
+            total_applied += hirist_result.get("jobs_targeted", 0)
+            all_executions.extend(hirist_result.get("applications_executed", []))
+        except Exception as e:
+            logger.warning(f"[CRON] Hirist cycle failed: {e}")
+            all_results["hirist"] = {"status": "error", "message": str(e)}
+
     return {
         "status": "cycle_completed",
         "portals_run": portals,
@@ -109,6 +125,7 @@ class HourlyApplyCron:
 
     CRON_FILE = settings.DATA_DIR / "cron_history.json"
     DEFAULT_INTERVAL_SECONDS = 3600  # 1 hour
+    SUPPORTED_PORTALS = ["naukri", "cutshort", "indeed", "wellfound", "hirist"]
 
     def __init__(self, recipient_email: str = "aneeketdeowork@gmail.com"):
         self.recipient_email = recipient_email
@@ -117,7 +134,13 @@ class HourlyApplyCron:
         self.last_run: Optional[str] = None
         self.next_run: Optional[str] = None
         self.total_cycles: int = 0
+        self.active_portals: List[str] = list(self.SUPPORTED_PORTALS)
         self._load_history()
+
+    def set_active_portals(self, portals: List[str]) -> None:
+        """Dynamically configure which portals the hourly cron aggregates."""
+        valid = [p.strip().lower() for p in portals if p.strip().lower() in self.SUPPORTED_PORTALS]
+        self.active_portals = valid or ["naukri"]
 
     def _load_history(self) -> None:
         if self.CRON_FILE.exists():
@@ -126,6 +149,8 @@ class HourlyApplyCron:
                     data = json.load(f)
                     self.last_run = data.get("last_run")
                     self.total_cycles = data.get("total_cycles", 0)
+                    if "active_portals" in data and isinstance(data["active_portals"], list):
+                        self.active_portals = data["active_portals"]
             except Exception:
                 pass
 
@@ -135,21 +160,34 @@ class HourlyApplyCron:
             "last_run": self.last_run,
             "next_run": self.next_run,
             "total_cycles": self.total_cycles,
+            "active_portals": self.active_portals,
             "latest_summary": cycle_summary,
             "updated_at": datetime.now().isoformat(),
         }
         with open(self.CRON_FILE, "w", encoding="utf-8") as f:
             json.dump(history, f, indent=2)
 
-    def start(self) -> Dict[str, Any]:
+    def start(self, portals: Optional[List[str]] = None) -> Dict[str, Any]:
         """Start the background 1-hour cron loop."""
+        if portals:
+            self.active_portals = [p.strip().lower() for p in portals if p.strip()]
+
         if self.is_running and self._task and not self._task.done():
-            return {"status": "already_running", "message": "Hourly cron is already active."}
+            return {
+                "status": "already_running",
+                "message": "Hourly cron is already active.",
+                "active_portals": self.active_portals,
+            }
 
         self.is_running = True
         self._task = asyncio.create_task(self._cron_loop())
-        logger.info(f"Hourly Autonomous Apply Cron started. Recipient: {self.recipient_email}")
-        return {"status": "started", "interval_seconds": self.DEFAULT_INTERVAL_SECONDS, "recipient": self.recipient_email}
+        logger.info(f"Hourly Autonomous Apply Cron started across {self.active_portals}. Recipient: {self.recipient_email}")
+        return {
+            "status": "started",
+            "interval_seconds": self.DEFAULT_INTERVAL_SECONDS,
+            "recipient": self.recipient_email,
+            "active_portals": self.active_portals,
+        }
 
     def stop(self) -> Dict[str, Any]:
         """Stop the background cron loop."""
@@ -167,6 +205,7 @@ class HourlyApplyCron:
             "next_run": self.next_run,
             "total_cycles": self.total_cycles,
             "recipient_email": self.recipient_email,
+            "active_portals": self.active_portals,
             "frequency": "Every 1 Hour (3600s)",
         }
 
@@ -179,8 +218,8 @@ class HourlyApplyCron:
                 self.next_run = (now + timedelta(seconds=self.DEFAULT_INTERVAL_SECONDS)).isoformat()
                 self.total_cycles += 1
 
-                logger.info(f"[CRON] Running hourly autonomous apply cycle #{self.total_cycles} across multi-portal feeds...")
-                summary = await self.run_single_cycle(dry_run=False, portals=["naukri", "indeed", "cutshort", "wellfound"])
+                logger.info(f"[CRON] Running hourly autonomous apply cycle #{self.total_cycles} across {self.active_portals}...")
+                summary = await self.run_single_cycle(dry_run=False, portals=self.active_portals)
                 self._save_history(summary)
 
                 # Send email report
