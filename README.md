@@ -87,8 +87,11 @@ Job Hunt Orchestrator
 ├── Dockerfile.freshness        # Containerized headless Playwright runner
 ├── docker-compose.freshness.yml# Persistent multi-container orchestration
 ├── login_bayt_sso.bat          # Desktop SSO launcher for Bayt.com
+├── login_cutshort_sso.bat      # Desktop SSO launcher for Cutshort.io
 ├── login_hirist_sso.bat        # Desktop SSO launcher for Hirist.tech
+├── login_indeed_sso.bat        # Desktop SSO launcher for Indeed India
 ├── login_naukri_sso.bat        # Desktop SSO launcher for Naukri.com
+├── login_wellfound_sso.bat     # Desktop SSO launcher for Wellfound (AngelList)
 ├── start_mobile_orchestrator.bat # Mobile access & Cloudflare Tunnel launcher
 ├── requirements.txt            # Production dependencies
 └── tasks.txt                   # Implementation backlog & milestone tracker

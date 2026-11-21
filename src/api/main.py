@@ -1076,6 +1076,21 @@ async def get_sso_status_api():
     }
 
 
+_active_sso_tasks: Dict[str, asyncio.Task] = {}
+
+
+async def _background_sso_bootstrap(platform: str, timeout: int) -> None:
+    """Execute interactive SSO login in background without blocking the HTTP response."""
+    try:
+        logger.info(f"[SSO-BOOTSTRAP] Launching visible browser for [{platform}] (timeout={timeout}s)...")
+        res = await safe_playwright_exec(_exec_sso_bootstrap, platform, timeout)
+        logger.info(f"[SSO-BOOTSTRAP] Completed for [{platform}]: {res.get('status')} - {res.get('message')}")
+    except Exception as e:
+        logger.error(f"[SSO-BOOTSTRAP] Error during [{platform}] interactive login: {e}", exc_info=True)
+    finally:
+        _active_sso_tasks.pop(platform, None)
+
+
 async def _exec_sso_bootstrap(platform: str, timeout: int) -> Dict[str, Any]:
     mgr = SSOManager(platform)
     return await mgr.bootstrap_sso_session(timeout_seconds=timeout)
@@ -1085,21 +1100,24 @@ async def _exec_sso_bootstrap(platform: str, timeout: int) -> Dict[str, Any]:
 async def run_sso_bootstrap_api(req: SSOBootstrapRequest):
     """Launch visible Edge/Chrome for SSO authentication (Google/LinkedIn) without bot blocks."""
     logger.info(f"Triggering interactive SSO bootstrap for [{req.platform}] (timeout: {req.timeout_seconds}s)...")
-    if sys.platform == "win32":
-        import subprocess
-        subprocess.Popen(
-            [sys.executable, "-m", "src.automation.sso_manager", "--platform", req.platform, "--timeout", str(req.timeout_seconds)],
-            cwd=str(settings.PROJECT_ROOT),
-            creationflags=subprocess.CREATE_NEW_CONSOLE if sys.platform == "win32" else 0
-        )
+
+    # If already running for this platform, notify client
+    if req.platform in _active_sso_tasks and not _active_sso_tasks[req.platform].done():
         return {
-            "status": "launched",
+            "status": "already_running",
             "platform": req.platform,
-            "message": f"Interactive Microsoft Edge login window launched on your desktop for {req.platform.upper()}! Please complete sign-in with Google/LinkedIn in the opened window. Cookies and profile will be saved automatically.",
+            "message": f"Interactive login window for {req.platform.upper()} is ALREADY active on your desktop! Please check your open browser windows.",
         }
-    else:
-        result = await safe_playwright_exec(_exec_sso_bootstrap, req.platform, req.timeout_seconds)
-        return result
+
+    # Launch in background async task using safe_playwright_exec (works on Windows & Linux)
+    task = asyncio.create_task(_background_sso_bootstrap(req.platform, req.timeout_seconds))
+    _active_sso_tasks[req.platform] = task
+
+    return {
+        "status": "launched",
+        "platform": req.platform,
+        "message": f"Interactive browser window launched on your desktop for {req.platform.upper()}! Please complete sign-in with Google/LinkedIn in the opened window. Cookies and profile will be saved automatically.",
+    }
 
 
 async def _exec_sso_verify(platform: str) -> Dict[str, Any]:

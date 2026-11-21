@@ -17,7 +17,7 @@ from playwright.async_api import Page, BrowserContext
 
 from config.settings import settings
 from src.automation.browser_factory import BrowserFactory, safe_playwright_exec
-from src.automation.naukri_apply_engine import NaukriAutoApplyEngine
+from src.automation.portal_apply_engine import MultiPortalApplyEngine
 from src.core.profile_repository import ProfileRepository
 
 HIRIST_BASE_URL = "https://www.hirist.tech"
@@ -361,7 +361,7 @@ class HiristJobScraper:
             f"Queue={len(apply_queue)}, Excluded={excluded_skipped_count}"
         )
 
-        apply_engine = NaukriAutoApplyEngine(headless=self.headless, dry_run=dry_run)
+        apply_engine = MultiPortalApplyEngine(platform="hirist", headless=self.headless, dry_run=dry_run)
         applied_results = []
         applied_this_run: set = set()
 
@@ -377,6 +377,8 @@ class HiristJobScraper:
                     job_url=job["url"],
                     location=target_location,
                     dry_run=dry_run,
+                    excluded_companies=excluded_companies,
+                    job_info=job,
                 )
                 res_status = result.get("status", "applied")
                 if res_status in ["failed", "error"]:

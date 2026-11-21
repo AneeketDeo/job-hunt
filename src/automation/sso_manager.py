@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -253,27 +254,33 @@ class SSOManager:
         context: Optional[BrowserContext] = None
 
         try:
-            # Prefer msedge on Windows to evade Google Identity automation blocks
+            # Multi-channel browser launch: msedge -> chrome -> bundled chromium
             launch_args = [
                 "--disable-blink-features=AutomationControlled",
                 "--no-sandbox",
                 "--start-maximized",
+                "--disable-features=IsolateOrigins,site-per-process",
             ]
-            try:
-                browser = await playwright.chromium.launch(
-                    channel="msedge",
-                    headless=False,
-                    args=launch_args,
-                    ignore_default_args=["--enable-automation"],
-                )
-                logger.info("Launched Microsoft Edge for authentic SSO login.")
-            except Exception as e:
-                logger.warning(f"Could not launch Edge ({e}). Falling back to Chromium.")
-                browser = await playwright.chromium.launch(
-                    headless=False,
-                    args=launch_args,
-                    ignore_default_args=["--enable-automation"],
-                )
+            channels_to_try = ["msedge", "chrome", None] if sys.platform == "win32" else [None]
+            for ch in channels_to_try:
+                try:
+                    kwargs = {
+                        "headless": False,
+                        "args": launch_args,
+                        "ignore_default_args": ["--enable-automation"],
+                    }
+                    if ch:
+                        kwargs["channel"] = ch
+                    browser = await playwright.chromium.launch(**kwargs)
+                    logger.info(f"Launched browser [{ch or 'bundled-chromium'}] for authentic SSO login.")
+                    break
+                except Exception as e:
+                    logger.debug(f"Could not launch browser channel [{ch}]: {e}")
+
+            if not browser:
+                # Ultimate fallback
+                browser = await playwright.chromium.launch(headless=False, args=launch_args)
+                logger.info("Launched fallback Chromium for authentic SSO login.")
 
             context_kwargs = {
                 "viewport": None,  # Match maximized window
@@ -283,10 +290,7 @@ class SSOManager:
                 "color_scheme": "light",
             }
 
-            # Restore existing session if present so user doesn't lose other cookies
-            if self.has_session():
-                context_kwargs["storage_state"] = str(self.state_file)
-
+            # Interactive login starts with a clean context so stale/expired cookies do not trigger false logins
             context = await browser.new_context(**context_kwargs)
             await context.add_init_script(STEALTH_EVASION_SCRIPT)
 
@@ -303,7 +307,9 @@ class SSOManager:
             tracked_pages.append(page)
             page.set_default_timeout(60000)
 
+            await page.bring_to_front()
             await page.goto(self.config["login_url"], wait_until="domcontentloaded")
+            await page.bring_to_front()
 
             logger.info(f"Browser open! Please click 'Sign in with Google' or your SSO provider in the browser.")
 
@@ -317,9 +323,9 @@ class SSOManager:
                 for p in list(tracked_pages):
                     try:
                         curr_url = p.url.lower()
-                        # If reached an authenticated area
+                        # If reached an authenticated area and not still on login/oauth
                         if any(pat in curr_url for pat in self.config["success_url_patterns"]):
-                            if not any(deny in curr_url for deny in ["login", "oauth2", "accounts.google.com"]):
+                            if not any(deny in curr_url for deny in ["/login", "nlogin", "signin", "oauth", "accounts.google.com"]):
                                 logger.info(f"Authenticated landing detected on URL: {curr_url}")
                                 authenticated = True
                                 active_auth_page = p
@@ -330,15 +336,18 @@ class SSOManager:
                 if authenticated:
                     break
 
-                # 2. Check cookies across context
+                # 2. Check cookies across context, but only if user navigated off login/signin
                 try:
-                    cookies = await context.cookies()
-                    cookie_names = [c["name"] for c in cookies]
-                    for auth_cookie in self.config["auth_cookies"]:
-                        if auth_cookie in cookie_names:
-                            logger.info(f"Detected core authentication cookie: {auth_cookie}")
-                            authenticated = True
-                            break
+                    active_url = active_auth_page.url.lower() if active_auth_page else ""
+                    is_on_login = any(deny in active_url for deny in ["/login", "nlogin", "signin", "oauth", "accounts.google.com"])
+                    if not is_on_login:
+                        cookies = await context.cookies()
+                        cookie_names = [c["name"] for c in cookies]
+                        for auth_cookie in self.config["auth_cookies"]:
+                            if auth_cookie in cookie_names:
+                                logger.info(f"Detected core authentication cookie [{auth_cookie}] on URL: {active_url}")
+                                authenticated = True
+                                break
                 except Exception:
                     pass
 

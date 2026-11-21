@@ -239,6 +239,23 @@ def test_html_template_contains_all_hirist_ui_elements():
     print("  ✅ Found option[value='hirist'] in Ledger portal filter")
 
 
+def test_sso_bootstrap_endpoint_launch():
+    """Verify that POST /api/sso/bootstrap initiates background browser launch without ModuleNotFoundError."""
+    print("\n--- Test 9: SSO Bootstrap In-Process Browser Launch ---")
+    with patch("src.api.main.safe_playwright_exec") as mock_exec:
+        async def mock_bootstrap(*args, **kwargs):
+            return {"status": "success", "platform": "hirist"}
+        mock_exec.side_effect = mock_bootstrap
+
+        res = client.post("/api/sso/bootstrap", json={"platform": "hirist", "timeout_seconds": 2})
+        assert res.status_code == 200, f"Bootstrap API failed: {res.text}"
+        data = res.json()
+        assert data["status"] in ["launched", "already_running"]
+        assert data["platform"] == "hirist"
+        assert "message" in data
+        print("  ✅ POST /api/sso/bootstrap launched in-process browser task successfully!")
+
+
 if __name__ == "__main__":
     print("======================================================================")
     print("HIRIST.TECH & MULTI-PORTAL CHECKBOX FILTER VERIFICATION SUITE")
@@ -252,6 +269,7 @@ if __name__ == "__main__":
     test_api_multi_portal_scrape_and_apply_routing()
     test_api_status_and_settings_endpoints()
     test_html_template_contains_all_hirist_ui_elements()
+    test_sso_bootstrap_endpoint_launch()
     print("\n======================================================================")
-    print("🎉 ALL 8 TESTS PASSED SUCCESSFULLY!")
+    print("🎉 ALL 9 TESTS PASSED SUCCESSFULLY!")
     print("======================================================================")
