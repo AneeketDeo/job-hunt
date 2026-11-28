@@ -12,6 +12,8 @@ from src.core.profile_repository import ProfileRepository
 from src.automation.browser_factory import BrowserFactory
 from src.automation.workday_engine import WorkdayAutoApplyEngine
 from src.automation.ats_engine import CustomATSEngine, AdaptiveExternalApplyEngine
+from src.automation.pending_questions_manager import PendingQuestionsManager
+from src.agents.screening_responder.question_agent import ScreeningQuestionAgent
 
 
 class NaukriAutoApplyEngine:
@@ -29,6 +31,8 @@ class NaukriAutoApplyEngine:
         self.dry_run = dry_run
         self.profile_repo = ProfileRepository()
         self.profile = self.profile_repo.load()
+        self.pending_mgr = PendingQuestionsManager()
+        self.screening_agent = ScreeningQuestionAgent(profile_repo=self.profile_repo)
 
     async def apply_to_job(
         self,
@@ -65,6 +69,24 @@ class NaukriAutoApplyEngine:
             await page.goto(job_url, wait_until="domcontentloaded", timeout=45000)
             await asyncio.sleep(3)
 
+            # Support direct external ATS URL resubmissions from Action Center
+            if "naukri.com" not in page.url.lower():
+                logger.info(f"Direct external ATS URL detected ({page.url}). Engaging Path 3 directly...")
+                return await self._execute_path_3_external(
+                    context,
+                    page,
+                    is_dubai=is_dubai,
+                    dry_run=is_dry_run,
+                    timestamp=timestamp,
+                    job_info={
+                        "job_id": str(abs(hash(job_url))),
+                        "title": "External Career Role",
+                        "company": "Target Company",
+                        "url": job_url,
+                        "location": location,
+                    },
+                )
+
             # Extract company name and check candidate's exclusion blacklist
             comp_name = ""
             comp_el = await page.query_selector(
@@ -93,9 +115,13 @@ class NaukriAutoApplyEngine:
                 result["proof_screenshot"] = None
                 return result
 
-            # Extract job card details for metadata tracking
+            # Extract job card details & JD snippet for ScreeningQuestionAgent context
             title_el = await page.query_selector("h1.jd-header-title, .title, [class*='jd-header-title']")
             job_title = (await title_el.inner_text()).strip() if title_el else "GenAI Developer"
+            jd_snippet = ""
+            jd_el = await page.query_selector(".jd-desc, .job-desc, [class*='dang-inner-html'], section.job-desc")
+            if jd_el:
+                jd_snippet = (await jd_el.inner_text()).strip()[:1200]
             nums = re.findall(r"\d{10,}", job_url)
             job_id = nums[-1] if nums else str(abs(hash(job_url)))
             job_info = {
@@ -104,6 +130,7 @@ class NaukriAutoApplyEngine:
                 "company": comp_name or "Target Company",
                 "url": job_url,
                 "location": location,
+                "jd_snippet": jd_snippet,
             }
 
             # 2. Check if this is an external redirect directly or via button (Path 3)
@@ -485,13 +512,40 @@ class NaukriAutoApplyEngine:
                         visible_chips.append(c)
                         chip_texts.append(txt)
 
-            # Check if answer is known by Profile Repository
-            details = self.profile_repo.get_answer_details(q_text, choices=chip_texts, is_dubai=is_dubai)
+            # Resolve answer via Profile Repository + ScreeningQuestionAgent (LLM inference)
+            field_kind = "choice" if visible_chips else "text"
+            agent_res = await self.screening_agent.answer_question(
+                question=q_text,
+                choices=chip_texts or None,
+                field_type=field_kind,
+                is_dubai=is_dubai,
+                job_info=job_info,
+            )
 
-            # If answer is unknown, record to pending questions queue and pause application
-            if not details.get("is_known", True) and not (dry_run and step >= 2):
+            # If agent inferred via LLM on candidate's behalf, mark it for dashboard review
+            if agent_res.get("capable") and agent_res.get("needs_human_review"):
+                try:
+                    j_id = (job_info or {}).get("job_id") or str(abs(hash(q_text)))
+                    self.pending_mgr.add_ai_review_question(
+                        job_id=j_id,
+                        title=(job_info or {}).get("title", "GenAI Developer"),
+                        company=(job_info or {}).get("company", "Target Employer"),
+                        url=(job_info or {}).get("url", page.url),
+                        location=(job_info or {}).get("location", "Pune, India"),
+                        question=q_text,
+                        ai_answer=agent_res.get("answer", ""),
+                        reasoning=agent_res.get("reasoning", ""),
+                        confidence=agent_res.get("confidence", 0.85),
+                        choices=chip_texts,
+                        platform="naukri",
+                    )
+                except Exception as rev_err:
+                    logger.debug(f"Could not log AI review item: {rev_err}")
+
+            # If agent is incapable of answering reliably, flag to dashboard and pause application
+            if not agent_res.get("capable", False) and not (dry_run and step >= 2):
                 logger.warning(
-                    f"[MISSING ANSWER] Unknown question: '{q_text}' (Choices: {chip_texts}). "
+                    f"[INCAPABLE/FLAGGED] Unknown question: '{q_text}' (Choices: {chip_texts}). "
                     f"Pausing application and queuing for candidate input."
                 )
                 settings.SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -499,10 +553,8 @@ class NaukriAutoApplyEngine:
                 await page.screenshot(path=str(proof))
 
                 try:
-                    from src.automation.pending_questions_manager import PendingQuestionsManager
-                    mgr = PendingQuestionsManager()
                     j_id = (job_info or {}).get("job_id") or str(abs(hash(q_text)))
-                    mgr.add_pending_question(
+                    self.pending_mgr.add_pending_question(
                         job_id=j_id,
                         title=(job_info or {}).get("title", "GenAI Developer"),
                         company=(job_info or {}).get("company", "Target Employer"),
@@ -511,6 +563,8 @@ class NaukriAutoApplyEngine:
                         question=q_text,
                         choices=chip_texts,
                         proof_screenshot=str(proof),
+                        platform="naukri",
+                        reasoning=agent_res.get("reasoning"),
                     )
                 except Exception as e:
                     logger.warning(f"Could not record pending question: {e}")
@@ -518,15 +572,15 @@ class NaukriAutoApplyEngine:
                 return {
                     "path": "path_2_in_app_questionnaire",
                     "status": "needs_user_answer",
-                    "message": f"Paused: Question '{q_text}' requires your answer. Prompted in Dashboard.",
+                    "message": f"Paused: Question '{q_text}' flagged for your answer in Dashboard.",
                     "missing_question": q_text,
                     "choices": chip_texts,
                     "proof_screenshot": str(proof),
                     "dry_run": dry_run,
                 }
 
-            if visible_chips:
-                best_answer = details.get("answer") or self.profile_repo.get_answer(q_text, choices=chip_texts, is_dubai=is_dubai)
+            best_answer = agent_res.get("answer") or ""
+            if visible_chips and best_answer:
                 logger.info(f"Available options: {chip_texts} -> Selected: '{best_answer}'")
 
                 # Robust click with fuzzy/substring match
@@ -549,11 +603,12 @@ class NaukriAutoApplyEngine:
                 "input[type='text']:visible, textarea:visible, input[type='number']:visible, input[class*='input']:visible"
             )
             if text_input and not visible_chips:
-                answer = details.get("answer") or self.profile_repo.get_answer(q_text, is_dubai=is_dubai)
-                logger.info(f"Formulating text answer for '{q_text}': '{answer}'")
-                await text_input.fill(answer)
-                answered_questions.append({"question": q_text, "answer": answer, "type": "text"})
-                await asyncio.sleep(0.5)
+                answer = best_answer or self.profile_repo.get_answer(q_text, is_dubai=is_dubai)
+                if answer:
+                    logger.info(f"Formulating text answer for '{q_text}': '{answer}'")
+                    await text_input.fill(answer)
+                    answered_questions.append({"question": q_text, "answer": answer, "type": "text"})
+                    await asyncio.sleep(0.5)
 
             # 3. Check for Checkboxes inside scope
             checkboxes = await scope.query_selector_all("input[type='checkbox']:visible")
@@ -799,21 +854,7 @@ class NaukriAutoApplyEngine:
             status = fill_rep.get("status", "applied")
             message = fill_rep.get("message") or f"Autofilled {ats_type.upper()} portal form adaptively ({login_email})."
 
-            # Register any unknown questions with Action Center
-            for uq in fill_rep.get("unknown_questions", []):
-                prompt = uq.get("prompt")
-                if prompt:
-                    self.pending_mgr.add_pending_question(
-                        job_id=job_info.get("job_id", f"ext_{timestamp}") if job_info else f"ext_{timestamp}",
-                        title=job_info.get("title", "External Career Role") if job_info else "External Career Role",
-                        company=job_info.get("company", "Company Career Portal") if job_info else "Company Career Portal",
-                        url=external_url,
-                        location="Dubai, UAE" if is_dubai else "Pune, India",
-                        question=prompt,
-                        proof_screenshot=None,
-                    )
-
-        # 4. ALWAYS capture screenshot for Path 3
+        # 4. ALWAYS capture screenshot for Path 3 before queuing review/flagged questions
         proof = fill_rep.get("proof_screenshot")
         settings.SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
         proof_file = settings.SCREENSHOTS_DIR / f"naukri_path3_verification_{timestamp}.png"
@@ -824,10 +865,53 @@ class NaukriAutoApplyEngine:
         except Exception as e:
             logger.warning(f"[PATH3] Screenshot capture failed: {e}")
 
-        # Log extra warning if form had errors
-        has_errors = bool(fill_rep.get("errors")) or status in ("error", "failed")
+        j_id = job_info.get("job_id", f"ext_{timestamp}") if job_info else f"ext_{timestamp}"
+        j_title = job_info.get("title", "External Career Role") if job_info else "External Career Role"
+        j_company = job_info.get("company", "Company Career Portal") if job_info else "Company Career Portal"
+        j_url = (job_info.get("url") if job_info else None) or external_url
+        j_loc = "Dubai, UAE" if is_dubai else "Pune, India"
+
+        # Register any incapable / validation-flagged questions with Action Center
+        for uq in fill_rep.get("unknown_questions", []):
+            prompt = uq.get("prompt")
+            if prompt:
+                self.pending_mgr.add_pending_question(
+                    job_id=j_id,
+                    title=j_title,
+                    company=j_company,
+                    url=j_url,
+                    location=j_loc,
+                    question=prompt,
+                    choices=uq.get("choices") or [],
+                    proof_screenshot=proof,
+                    platform="naukri",
+                    reasoning=uq.get("reasoning"),
+                )
+
+        # Register LLM-inferred answers for candidate review in Action Center
+        for aiq in fill_rep.get("ai_inferred_questions", []):
+            prompt = aiq.get("prompt")
+            ans = aiq.get("answer")
+            if prompt and ans:
+                self.pending_mgr.add_ai_review_question(
+                    job_id=j_id,
+                    title=j_title,
+                    company=j_company,
+                    url=j_url,
+                    location=j_loc,
+                    question=prompt,
+                    ai_answer=ans,
+                    reasoning=aiq.get("reasoning", ""),
+                    confidence=aiq.get("confidence", 0.85),
+                    choices=aiq.get("choices") or [],
+                    proof_screenshot=proof,
+                    platform="naukri",
+                )
+
+        # Log extra warning if form had validation errors or needs candidate answers
+        has_errors = bool(fill_rep.get("errors")) or status in ("error", "failed", "needs_user_answer")
         if has_errors:
-            logger.warning(f"[PATH3] Form errors detected: {fill_rep.get('errors', status)}")
+            logger.warning(f"[PATH3] Attention needed ({status}): {fill_rep.get('errors', message)}")
             if fill_rep.get("status") == "failed":
                 status = "failed"
 

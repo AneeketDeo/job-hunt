@@ -269,10 +269,10 @@ class NaukriJobScraper:
                 )
 
                 res_status = app_res.get("status", "applied")
-                if res_status in ["failed", "error"]:
+                if res_status in ["failed", "error", "needs_user_answer"]:
                     status = "failed"
                     new_retry_count = prev_retry_count + 1
-                    err_msg = app_res.get("message") or "Application failed"
+                    err_msg = app_res.get("message") or "Application incomplete or flagged for candidate input"
                 else:
                     status = "applied"
                     new_retry_count = prev_retry_count

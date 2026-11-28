@@ -662,16 +662,17 @@
                     </div>
                 </div>
 
-                <!-- UNANSWERED SCREENING QUESTIONS ACTION CENTER -->
+                <!-- UNANSWERED & AI-INFERRED SCREENING QUESTIONS ACTION CENTER -->
                 <div id="pending-questions-card" class="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-3 transition-all duration-300">
                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-800" id="pending-questions-header">
-                        <div class="flex items-center space-x-2 text-sm font-bold text-slate-200">
+                        <div class="flex flex-wrap items-center gap-2 text-sm font-bold text-slate-200">
                             <i class="fa-solid fa-clipboard-question text-cyan-400" id="pending-questions-icon"></i>
                             <span>Screening Questions Action Center</span>
-                            <span id="pending-questions-badge" class="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">0 Paused</span>
+                            <span id="pending-questions-badge" class="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">0 Flagged</span>
+                            <span id="ai-review-badge" class="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">0 AI To Review</span>
                         </div>
                         <div class="flex items-center space-x-2">
-                            <span class="text-[11px] text-slate-400" id="pending-questions-subtitle">Questions requiring input pause applications safely until resolved.</span>
+                            <span class="text-[11px] text-slate-400" id="pending-questions-subtitle">Questions needing manual answers pause submission; LLM-inferred answers appear below for review.</span>
                             <button type="button" onclick="loadPendingQuestions()" class="px-2.5 py-1 text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 rounded border border-slate-700 transition flex items-center space-x-1" title="Refresh questions list">
                                 <i class="fa-solid fa-arrows-rotate"></i>
                                 <span>Refresh</span>
@@ -679,7 +680,10 @@
                         </div>
                     </div>
                     <div id="pending-questions-list" class="space-y-3">
-                        <!-- Populated by JS -->
+                        <!-- Populated by JS (Flagged Incapable Questions) -->
+                    </div>
+                    <div id="ai-review-questions-list" class="space-y-3 pt-2 border-t border-slate-800/80 hidden">
+                        <!-- Populated by JS (LLM-Inferred Answers for Candidate Review) -->
                     </div>
                 </div>
 
@@ -3320,34 +3324,50 @@
             }
         }
 
-        // --- UNANSWERED SCREENING QUESTIONS ACTION CENTER ---
+        // --- UNANSWERED & AI-INFERRED SCREENING QUESTIONS ACTION CENTER ---
+        function _escHtml(str) {
+            return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+
         async function loadPendingQuestions() {
             try {
                 const res = await fetch('/api/naukri/pending-questions');
                 const data = await res.json();
                 const card = document.getElementById('pending-questions-card');
                 const badge = document.getElementById('pending-questions-badge');
+                const aiBadge = document.getElementById('ai-review-badge');
                 const icon = document.getElementById('pending-questions-icon');
                 const subtitle = document.getElementById('pending-questions-subtitle');
                 const list = document.getElementById('pending-questions-list');
+                const aiList = document.getElementById('ai-review-questions-list');
                 if (!card || !list) return;
 
                 const questions = data.questions || [];
+                const aiReviews = data.ai_reviews || [];
                 const pendingCount = questions.length;
+                const reviewCount = aiReviews.length;
+
                 if (document.getElementById('hero-stat-pending')) {
-                    document.getElementById('hero-stat-pending').innerText = pendingCount > 0 ? `${pendingCount} Paused` : "0 Paused (100% Ready)";
-                    document.getElementById('hero-stat-pending').className = pendingCount > 0 ? "text-2xl font-black text-amber-400 mt-1" : "text-2xl font-black text-emerald-400 mt-1";
+                    document.getElementById('hero-stat-pending').innerText = pendingCount > 0 ? `${pendingCount} Flagged` : (reviewCount > 0 ? `${reviewCount} AI Review` : "0 Paused (100% Ready)");
+                    document.getElementById('hero-stat-pending').className = pendingCount > 0 ? "text-2xl font-black text-amber-400 mt-1" : (reviewCount > 0 ? "text-2xl font-black text-indigo-400 mt-1" : "text-2xl font-black text-emerald-400 mt-1");
                 }
                 if (document.getElementById('chip-count-pending')) {
-                    document.getElementById('chip-count-pending').innerText = pendingCount;
+                    document.getElementById('chip-count-pending').innerText = pendingCount + reviewCount;
                 }
 
-                if (questions.length === 0) {
+                if (aiBadge) {
+                    aiBadge.className = reviewCount > 0
+                        ? "px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/40"
+                        : "px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 text-slate-400 border border-slate-700";
+                    aiBadge.innerText = `${reviewCount} AI To Review`;
+                }
+
+                if (pendingCount === 0 && reviewCount === 0) {
                     card.className = "p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-3 transition-all duration-300";
                     if (icon) icon.className = "fa-solid fa-circle-check text-emerald-400";
                     if (badge) {
                         badge.className = "px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
-                        badge.innerText = "0 Paused";
+                        badge.innerText = "0 Flagged";
                     }
                     if (subtitle) subtitle.innerText = "All screening questions answered. Candidate Profile Q&A Bank is 100% up to date.";
                     list.innerHTML = `
@@ -3358,82 +3378,158 @@
                                 </div>
                                 <div>
                                     <div class="font-semibold text-slate-200">All Screening Questions Resolved</div>
-                                    <div class="text-slate-400 text-[11px]">Your Candidate Profile Q&A Bank covers all employer queries. No applications are currently paused.</div>
+                                    <div class="text-slate-400 text-[11px]">No incapable fields or pending AI reviews. Your Candidate Profile & Agent Q&A Bank are synced.</div>
                                 </div>
                             </div>
                             <span class="text-[11px] text-emerald-400 font-mono font-semibold">100% Ready</span>
                         </div>
                     `;
+                    if (aiList) { aiList.innerHTML = ''; aiList.classList.add('hidden'); }
                     return;
                 }
 
-                card.className = "p-5 rounded-xl bg-amber-950/40 border border-amber-500/50 shadow-lg shadow-amber-950/30 space-y-3 transition-all duration-300";
-                if (icon) icon.className = "fa-solid fa-triangle-exclamation text-amber-400 animate-bounce";
-                if (badge) {
-                    badge.className = "px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30";
-                    badge.innerText = `${questions.length} Action Required`;
-                }
-                if (subtitle) subtitle.innerText = "Provide answers below. They will be saved to your profile and the applications will be immediately completed.";
+                if (pendingCount > 0) {
+                    card.className = "p-5 rounded-xl bg-amber-950/30 border border-amber-500/50 shadow-lg shadow-amber-950/20 space-y-3 transition-all duration-300";
+                    if (icon) icon.className = "fa-solid fa-triangle-exclamation text-amber-400 animate-bounce";
+                    if (badge) {
+                        badge.className = "px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30";
+                        badge.innerText = `${pendingCount} Action Required`;
+                    }
+                    if (subtitle) subtitle.innerText = "Agent could not answer or validation blocked submission. Answer below and click Save & Re-Submit Form.";
 
-                list.innerHTML = questions.map(q => {
-                    const choicesHtml = (q.choices && q.choices.length > 0)
-                        ? `<div class="flex flex-wrap gap-1.5 pt-1">
-                            ${q.choices.map(c => `
-                                <button type="button" onclick="setAnswerValue('${q.job_id}', '${c.replace(/'/g, "\\'")}')" class="px-2.5 py-1 rounded-lg bg-amber-900/40 hover:bg-amber-800/60 border border-amber-600/40 text-amber-200 text-xs transition">
-                                    ${c}
-                                </button>
-                            `).join('')}
-                           </div>`
-                        : '';
+                    list.innerHTML = questions.map(q => {
+                        const eid = q.entry_id || q.job_id;
+                        const safeEid = _escHtml(eid);
+                        const choicesHtml = (q.choices && q.choices.length > 0)
+                            ? `<div class="flex flex-wrap gap-1.5 pt-1">
+                                ${q.choices.map(c => `
+                                    <button type="button" data-eid="${safeEid}" data-choice="${_escHtml(c)}" onclick="setAnswerValue(this.dataset.eid, this.dataset.choice)" class="px-2.5 py-1 rounded-lg bg-amber-900/40 hover:bg-amber-800/60 border border-amber-600/40 text-amber-200 text-xs transition">
+                                        ${_escHtml(c)}
+                                    </button>
+                                `).join('')}
+                               </div>`
+                            : '';
 
-                    const screenshotHtml = q.proof_screenshot_url
-                        ? `<a href="${q.proof_screenshot_url}" target="_blank" class="text-cyan-400 hover:text-cyan-300 text-[11px] underline flex items-center space-x-1 shrink-0">
-                            <i class="fa-solid fa-camera"></i>
-                            <span>View Modal Screenshot</span>
-                           </a>`
-                        : '';
+                        const screenshotHtml = q.proof_screenshot_url
+                            ? `<a href="${_escHtml(q.proof_screenshot_url)}" target="_blank" class="text-cyan-400 hover:text-cyan-300 text-[11px] underline flex items-center space-x-1 shrink-0">
+                                <i class="fa-solid fa-camera"></i>
+                                <span>Inspect Form Screenshot</span>
+                               </a>`
+                            : '';
 
-                    return `
-                        <div class="p-3.5 rounded-xl bg-slate-900/95 border border-amber-500/40 space-y-2 text-xs">
-                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                                <div class="font-semibold text-slate-100">${q.title} @ <span class="text-cyan-400">${q.company}</span></div>
-                                <div class="flex items-center space-x-3">
-                                    ${screenshotHtml}
-                                    <span class="text-[10px] text-amber-400 font-mono">Job ID: ${q.job_id}</span>
+                        const reasonHtml = q.reasoning
+                            ? `<div class="text-[11px] text-rose-300/90 mt-1"><i class="fa-solid fa-circle-info mr-1"></i>${_escHtml(q.reasoning)}</div>`
+                            : '';
+
+                        return `
+                            <div class="p-3.5 rounded-xl bg-slate-900/95 border border-amber-500/40 space-y-2 text-xs">
+                                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                                    <div class="font-semibold text-slate-100">${_escHtml(q.title)} @ <span class="text-cyan-400">${_escHtml(q.company)}</span> <span class="text-[10px] uppercase px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 ml-1">${_escHtml(q.platform || 'naukri')}</span></div>
+                                    <div class="flex items-center space-x-3">
+                                        ${screenshotHtml}
+                                        <span class="text-[10px] text-amber-400 font-mono">Job ID: ${_escHtml(q.job_id)}</span>
+                                    </div>
+                                </div>
+                                <div class="p-2.5 rounded bg-slate-950 border border-slate-800 space-y-1">
+                                    <span class="text-[10px] text-slate-400 uppercase font-mono block">Flagged Question (Agent Incapable / Validation Blocked):</span>
+                                    <div class="font-medium text-amber-300 text-xs">${_escHtml(q.question)}</div>
+                                    ${reasonHtml}
+                                    ${choicesHtml}
+                                </div>
+                                <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
+                                    <input type="text" id="answer-input-${safeEid}" placeholder="Type or click option above..." class="flex-1 bg-slate-950 border border-slate-700 rounded-lg p-2 font-mono text-xs text-slate-200 focus:outline-none focus:border-amber-500">
+                                    <div class="flex items-center gap-2">
+                                        <button type="button" data-eid="${safeEid}" data-job-id="${_escHtml(q.job_id)}" data-question="${_escHtml(q.question)}" onclick="resolvePendingQuestion(this.dataset.jobId, this.dataset.question, this.dataset.eid, false)" class="px-3 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 rounded-lg font-medium text-xs transition whitespace-nowrap" title="Save answer to profile first without submitting yet">
+                                            Save Only
+                                        </button>
+                                        <button type="button" data-eid="${safeEid}" data-job-id="${_escHtml(q.job_id)}" data-question="${_escHtml(q.question)}" onclick="resolvePendingQuestion(this.dataset.jobId, this.dataset.question, this.dataset.eid, true)" class="px-4 py-2 bg-gradient-to-r from-amber-600 to-emerald-600 hover:from-amber-500 hover:to-emerald-500 text-white rounded-lg font-semibold text-xs transition flex items-center space-x-1.5 shadow-md shadow-amber-600/20 whitespace-nowrap">
+                                            <i class="fa-solid fa-paper-plane"></i>
+                                            <span>Save & Re-Submit Form</span>
+                                        </button>
+                                    </div>
                                 </div>
                             </div>
-                            <div class="p-2.5 rounded bg-slate-950 border border-slate-800 space-y-1">
-                                <span class="text-[10px] text-slate-400 uppercase font-mono block">Question Asked by Employer:</span>
-                                <div class="font-medium text-amber-300 text-xs">${q.question}</div>
-                                ${choicesHtml}
+                        `;
+                    }).join('');
+                } else {
+                    card.className = "p-5 rounded-xl bg-indigo-950/20 border border-indigo-500/40 space-y-3 transition-all duration-300";
+                    if (icon) icon.className = "fa-solid fa-robot text-indigo-400";
+                    if (badge) {
+                        badge.className = "px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
+                        badge.innerText = "0 Flagged";
+                    }
+                    if (subtitle) subtitle.innerText = "No blocked forms. Please review the LLM-inferred answers submitted/filled on your behalf below.";
+                    list.innerHTML = '';
+                }
+
+                // Render Section B: AI Agent Inferred Answers for Candidate Review
+                if (aiList) {
+                    if (reviewCount === 0) {
+                        aiList.innerHTML = '';
+                        aiList.classList.add('hidden');
+                    } else {
+                        aiList.classList.remove('hidden');
+                        aiList.innerHTML = `
+                            <div class="flex items-center justify-between text-xs font-semibold text-indigo-300 pb-1">
+                                <span><i class="fa-solid fa-wand-magic-sparkles mr-1.5"></i>AI-Inferred Answers For Your Review (${reviewCount})</span>
+                                <span class="text-[11px] text-slate-400 font-normal">Answered autonomously using your profile & career goals</span>
                             </div>
-                            <div class="flex items-center gap-2 pt-1">
-                                <input type="text" id="answer-input-${q.job_id}" placeholder="Type or select answer above..." class="flex-1 bg-slate-950 border border-slate-700 rounded-lg p-2 font-mono text-xs text-slate-200 focus:outline-none focus:border-amber-500">
-                                <button onclick="resolvePendingQuestion('${q.job_id}', '${q.question.replace(/'/g, "\\'")}')" class="px-4 py-2 bg-gradient-to-r from-amber-600 to-emerald-600 hover:from-amber-500 hover:to-emerald-500 text-white rounded-lg font-semibold text-xs transition flex items-center space-x-1.5 shadow-md shadow-amber-600/20 whitespace-nowrap">
-                                    <i class="fa-solid fa-paper-plane"></i>
-                                    <span>Save & Re-Apply Now</span>
-                                </button>
-                            </div>
-                        </div>
-                    `;
-                }).join('');
+                            ${aiReviews.map(r => {
+                                const eid = _escHtml(r.entry_id || r.job_id);
+                                const confPct = Math.round((r.confidence || 0.85) * 100);
+                                const screenshotLink = r.proof_screenshot_url
+                                    ? `<a href="${_escHtml(r.proof_screenshot_url)}" target="_blank" class="text-cyan-400 hover:text-cyan-300 underline text-[11px]"><i class="fa-solid fa-camera mr-1"></i>Form Screenshot</a>`
+                                    : '';
+                                return `
+                                    <div class="p-3.5 rounded-xl bg-slate-950/90 border border-indigo-500/30 space-y-2 text-xs">
+                                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                                            <div class="font-semibold text-slate-200">${_escHtml(r.title)} @ <span class="text-cyan-400">${_escHtml(r.company)}</span></div>
+                                            <div class="flex items-center space-x-3">
+                                                ${screenshotLink}
+                                                <span class="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px] font-mono">Confidence: ${confPct}%</span>
+                                            </div>
+                                        </div>
+                                        <div class="text-slate-300"><span class="text-slate-400 font-mono text-[10px] uppercase mr-1">Question:</span> ${_escHtml(r.question)}</div>
+                                        <div class="text-[11px] text-slate-400 italic">${_escHtml(r.ai_reasoning || 'Inferred from candidate profile & career targets.')}</div>
+                                        <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
+                                            <input type="text" id="ai-review-input-${eid}" value="${_escHtml(r.ai_answer)}" class="flex-1 bg-slate-900 border border-indigo-500/40 rounded-lg p-2 font-mono text-xs text-emerald-300 focus:outline-none focus:border-indigo-400">
+                                            <div class="flex items-center gap-1.5">
+                                                <button type="button" data-eid="${eid}" onclick="handleAiReviewAction(this.dataset.eid, 'approve', false)" class="px-3 py-2 bg-emerald-600/80 hover:bg-emerald-500 text-white rounded-lg font-semibold text-xs transition whitespace-nowrap">
+                                                    <i class="fa-solid fa-check mr-1"></i>Approve & Lock
+                                                </button>
+                                                <button type="button" data-eid="${eid}" onclick="handleAiReviewAction(this.dataset.eid, 'override', true)" class="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg font-semibold text-xs transition whitespace-nowrap" title="Save your edited answer and re-submit the form">
+                                                    <i class="fa-solid fa-rotate-right mr-1"></i>Override & Re-Submit
+                                                </button>
+                                                <button type="button" data-eid="${eid}" onclick="handleAiReviewAction(this.dataset.eid, 'dismiss', false)" class="px-2.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-400 rounded-lg text-xs transition" title="Dismiss review item">
+                                                    <i class="fa-solid fa-xmark"></i>
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                `;
+                            }).join('')}
+                        `;
+                    }
+                }
             } catch (err) {
                 console.error("Error loading pending questions:", err);
             }
         }
 
-        function setAnswerValue(jobId, val) {
-            const input = document.getElementById(`answer-input-${jobId}`);
+        function setAnswerValue(entryId, val) {
+            const input = document.getElementById(`answer-input-${entryId}`);
             if (input) input.value = val;
         }
 
-        async function resolvePendingQuestion(jobId, question) {
-            const input = document.getElementById(`answer-input-${jobId}`);
+        async function resolvePendingQuestion(jobId, question, entryId, reapply = true) {
+            const input = document.getElementById(`answer-input-${entryId}`) || document.getElementById(`answer-input-${jobId}`);
             const answer = input ? input.value.trim() : '';
             if (!answer) {
                 alert("Please provide an answer before submitting.");
                 return;
             }
+
+            const isDryRun = (typeof _liveModeActive !== 'undefined') ? !_liveModeActive : false;
 
             try {
                 const res = await fetch('/api/naukri/resolve-question', {
@@ -3441,22 +3537,57 @@
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({
                         job_id: jobId,
+                        entry_id: entryId,
                         question: question,
                         answer: answer,
-                        dry_run: true
+                        dry_run: isDryRun,
+                        reapply: reapply
                     })
                 });
                 const data = await res.json();
                 if (data.status === 'resolved_and_applied') {
-                    alert(`✅ Answer saved to Profile Repository! Re-applied to job.\nResult: ${data.application_result?.message || 'Completed'}`);
-                    await loadPendingQuestions();
-                    await loadAppliedJobsHistory();
-                    await loadCandidateProfile();
+                    alert(`✅ Answer saved & Form Re-Submitted!\nResult: ${data.application_result?.message || 'Completed'}`);
+                } else if (data.status === 'answer_saved') {
+                    alert(`✅ Answer saved to your Profile Q&A Bank! Finish remaining questions, then click Save & Re-Submit Form.`);
+                } else if (data.status === 'resolved_reapply_needs_attention') {
+                    alert(`⚠️ Answer saved, re-run found another required field: ${data.application_result?.message || 'Check Action Center'}`);
                 } else {
-                    alert(`Error: ${data.message}`);
+                    alert(`Notice: ${data.message || data.status}`);
                 }
+                await loadPendingQuestions();
+                await loadAppliedJobsHistory();
+                await loadCandidateProfile();
             } catch (err) {
                 alert(`Network error resolving question: ${err}`);
+            }
+        }
+
+        async function handleAiReviewAction(entryId, action, reapply = false) {
+            const input = document.getElementById(`ai-review-input-${entryId}`);
+            const overrideVal = input ? input.value.trim() : '';
+            const isDryRun = (typeof _liveModeActive !== 'undefined') ? !_liveModeActive : false;
+
+            try {
+                const res = await fetch('/api/naukri/review-ai-answer', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        entry_id: entryId,
+                        action: action,
+                        override_answer: overrideVal,
+                        dry_run: isDryRun,
+                        reapply: reapply
+                    })
+                });
+                const data = await res.json();
+                if (action === 'override' && reapply) {
+                    alert(`✅ Overridden answer saved & Form Re-Submitted!\nStatus: ${data.status}`);
+                }
+                await loadPendingQuestions();
+                await loadAppliedJobsHistory();
+                await loadCandidateProfile();
+            } catch (err) {
+                alert(`Error updating AI review item: ${err}`);
             }
         }
 

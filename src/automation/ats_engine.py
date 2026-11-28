@@ -3,19 +3,20 @@ import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from playwright.async_api import Page, Frame, ElementHandle
+from playwright.async_api import Page, ElementHandle
 
 from config.settings import settings
 from src.core.logger import logger
 from src.core.profile_repository import ProfileRepository
 from src.core.llm_router import LLMRouter
 from src.automation.pending_questions_manager import PendingQuestionsManager
+from src.agents.screening_responder.question_agent import ScreeningQuestionAgent
 
 
 class AdaptiveExternalApplyEngine:
     """Intelligent, site-adaptive Playwright automation engine for external career portals,
     ATS systems (Workday, Lever, Greenhouse, SmartRecruiters, Ashby, Taleo, Workable, BambooHR),
-    and custom company application pages with dynamic multi-step questionnaires.
+    and custom company application pages with React-Select comboboxes & dynamic questionnaires.
     """
 
     def __init__(self, page: Page, candidate_data: Dict[str, Any]):
@@ -25,6 +26,10 @@ class AdaptiveExternalApplyEngine:
         self.profile_repo = ProfileRepository()
         self.pending_mgr = PendingQuestionsManager()
         self.llm_router = LLMRouter()
+        self.screening_agent = ScreeningQuestionAgent(
+            llm_router=self.llm_router,
+            profile_repo=self.profile_repo,
+        )
 
     # =========================================================================
     # SCREEN & OVERLAY ANALYSIS
@@ -47,7 +52,6 @@ class AdaptiveExternalApplyEngine:
             "button:has-text('Got it')",
             "button:has-text('Agree & Proceed')",
             "button[aria-label='Accept cookies']",
-            "button[aria-label='Close']:visible",
         ]
         for sel in cookie_selectors:
             try:
@@ -61,15 +65,10 @@ class AdaptiveExternalApplyEngine:
                 pass
 
     async def _get_active_form_scope(self) -> Tuple[Any, str]:
-        """Analyze top-level page and all child iframes to locate the active form container.
-
-        Many enterprise ATS systems (Greenhouse, Lever, SmartRecruiters) embed the form in an iframe.
-        """
-        # First check if the top-level page has active form inputs
+        """Analyze top-level page and all child iframes to locate the active form container."""
         if await self._has_form_fields(self.page):
             return self.page, "main_page"
 
-        # Check all child frames
         for idx, frame in enumerate(self.page.frames):
             try:
                 if frame == self.page.main_frame:
@@ -106,7 +105,6 @@ class AdaptiveExternalApplyEngine:
         if "bamboohr.com" in url:
             return "bamboohr"
 
-        # Check frames as well
         for frame in self.page.frames:
             f_url = frame.url.lower()
             if "greenhouse.io" in f_url:
@@ -131,11 +129,7 @@ class AdaptiveExternalApplyEngine:
         max_steps: int = 5,
         job_info: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Execute intelligent, screen-adaptive form filling across any ATS or custom portal.
-
-        Analyzes the screen layout, handles modal overlays, embeds, multi-step wizards,
-        and dynamically answers custom screening questionnaires using Profile Repository & LLM.
-        """
+        """Execute intelligent, screen-adaptive form filling across any ATS or custom portal."""
         await self.page.wait_for_load_state("domcontentloaded")
         await asyncio.sleep(2.0)
         await self._dismiss_overlays_and_cookies(self.page)
@@ -143,17 +137,15 @@ class AdaptiveExternalApplyEngine:
         portal_type = await self.detect_portal_type()
         logger.info(f"Adaptive ATS Engine: Detected portal architecture [{portal_type.upper()}] on {self.page.url[:70]}...")
 
-        # 1. Specialized fast-path handlers if available
         if portal_type == "lever":
-            return await self._apply_lever_flow(pdf_path, is_dubai=is_dubai, dry_run=dry_run)
+            return await self._apply_lever_flow(pdf_path, is_dubai=is_dubai, dry_run=dry_run, job_info=job_info)
         elif portal_type == "greenhouse":
-            return await self._apply_greenhouse_flow(pdf_path, is_dubai=is_dubai, dry_run=dry_run)
+            return await self._apply_greenhouse_flow(pdf_path, is_dubai=is_dubai, dry_run=dry_run, job_info=job_info)
         elif portal_type == "smartrecruiters":
-            return await self._apply_smartrecruiters_flow(pdf_path, is_dubai=is_dubai, dry_run=dry_run)
+            return await self._apply_smartrecruiters_flow(pdf_path, is_dubai=is_dubai, dry_run=dry_run, job_info=job_info)
         elif portal_type == "ashby":
-            return await self._apply_ashby_flow(pdf_path, is_dubai=is_dubai, dry_run=dry_run)
+            return await self._apply_ashby_flow(pdf_path, is_dubai=is_dubai, dry_run=dry_run, job_info=job_info)
 
-        # 2. Universal Adaptive Multi-Step Form Engine
         return await self._execute_universal_multistep_flow(
             pdf_path=pdf_path,
             is_dubai=is_dubai,
@@ -163,7 +155,7 @@ class AdaptiveExternalApplyEngine:
         )
 
     # =========================================================================
-    # UNIVERSAL MULTI-STEP ADAPTIVE ENGINE
+    # UNIVERSAL MULTI-STEP & VALIDATION-AWARE ENGINE
     # =========================================================================
     async def _has_form_fields(self, scope=None) -> bool:
         """Check if any application form fields (inputs, file uploads, textareas) are visible in scope."""
@@ -225,6 +217,138 @@ class AdaptiveExternalApplyEngine:
                 logger.debug(f"Trigger {sel} failed: {e}")
         return False
 
+    async def _capture_proof_screenshot(self, prefix: str = "ats_verification") -> Optional[str]:
+        """Capture full-page screenshot for verification or flagged question inspection."""
+        settings.SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        proof_file = settings.SCREENSHOTS_DIR / f"{prefix}_{timestamp}.png"
+        try:
+            await self.page.screenshot(path=str(proof_file), full_page=True)
+            return str(proof_file)
+        except Exception as sc_err:
+            logger.debug(f"Adaptive ATS screenshot capture failed: {sc_err}")
+            return None
+
+    async def _scan_screen_validation_errors(self, scope=None) -> List[Dict[str, Any]]:
+        """Analyze the visible screen for genuinely visible required-field warnings and validation errors."""
+        target = scope or self.page
+        found_errors: List[Dict[str, Any]] = []
+        seen_prompts: set = set()
+
+        # Run single precision DOM pass that checks rendered innerText + visibility (immune to hidden error nodes)
+        try:
+            raw_errors = await target.evaluate(
+                """() => {
+                    const results = [];
+                    const seen = new Set();
+                    const isVis = (el) => {
+                        if (!el) return false;
+                        const st = window.getComputedStyle(el);
+                        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                        return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+                    };
+                    const extractContainerInfo = (node) => {
+                        const container = node.closest('.field, .form-group, .select-shell, fieldset, [class*="question"]');
+                        if (!container) return { prompt: '', choices: [], field_type: 'input' };
+                        const lbl = container.querySelector('label');
+                        let prompt = lbl ? (lbl.innerText || '').trim() : '';
+                        if (!prompt) prompt = node.getAttribute('aria-label') || '';
+                        prompt = prompt.replace(/[*:]+$/, '').trim();
+                        const sel = container.querySelector('select');
+                        let choices = [];
+                        let field_type = 'input';
+                        if (sel) {
+                            field_type = 'select';
+                            choices = Array.from(sel.options).map(o => o.innerText.trim()).filter(Boolean);
+                        } else if (container.querySelector('[role="combobox"], [class*="select__control"]')) {
+                            field_type = 'combobox';
+                        }
+                        return { prompt, choices, field_type, container };
+                    };
+
+                    // 1. Check visible leaf error elements / error classes
+                    const errNodes = document.querySelectorAll('.field-error, .error-message, [class*="error-text"], [class*="fieldError"], span, div, p');
+                    const errRegex = /(this field is required|field is required|please enter a valid|please select|is required\\.?$)/i;
+                    for (const el of errNodes) {
+                        if (!isVis(el)) continue;
+                        // Only check leaf-like text elements so we don't match outer wrappers
+                        if (el.children.length > 1) continue;
+                        const txt = (el.innerText || '').trim();
+                        if (!txt || txt.length > 120 || !errRegex.test(txt)) continue;
+                        const info = extractContainerInfo(el);
+                        if (info.prompt && !seen.has(info.prompt.toLowerCase())) {
+                            seen.add(info.prompt.toLowerCase());
+                            results.push({ prompt: info.prompt, choices: info.choices, error_text: txt, element: info.field_type });
+                        }
+                    }
+
+                    // 2. Check visible [aria-invalid="true"] controls that are empty or show 'Select...'
+                    const invalidEls = document.querySelectorAll('[aria-invalid="true"]');
+                    for (const el of invalidEls) {
+                        if (!isVis(el)) continue;
+                        const val = (el.value || '').trim();
+                        if (val) continue;
+                        const info = extractContainerInfo(el);
+                        if (info.prompt && !seen.has(info.prompt.toLowerCase())) {
+                            seen.add(info.prompt.toLowerCase());
+                            results.push({ prompt: info.prompt, choices: info.choices, error_text: 'Required field invalid/empty', element: info.field_type });
+                        }
+                    }
+                    return results;
+                }"""
+            )
+            for item in (raw_errors or []):
+                p = item.get("prompt", "")
+                if p and p.lower() not in seen_prompts:
+                    seen_prompts.add(p.lower())
+                    found_errors.append({
+                        "prompt": p,
+                        "choices": item.get("choices", []),
+                        "error_text": item.get("error_text", "This field is required"),
+                        "element": item.get("element", "input"),
+                        "reasoning": f"Form validation blocked submission: '{item.get('error_text', 'This field is required')[:80]}'",
+                    })
+        except Exception as e:
+            logger.debug(f"Validation DOM scan error: {e}")
+
+        if found_errors:
+            logger.warning(f"[VALIDATION-SCAN] Detected {len(found_errors)} unresolved validation warning(s): {[e['prompt'] for e in found_errors]}")
+        return found_errors
+
+    async def _extract_error_field_context(self, err_el: ElementHandle, scope=None) -> Dict[str, Any]:
+        """Trace a validation error element back to its question label and selectable choices."""
+        target = scope or self.page
+        try:
+            info = await err_el.evaluate(
+                """(node) => {
+                    const container = node.closest('.field, .form-group, .select-shell, [class*="field"], [class*="question"], fieldset, div:has(> label)');
+                    if (!container) return { prompt: '', choices: [], field_type: 'input' };
+                    const lbl = container.querySelector('label');
+                    let prompt = lbl ? lbl.innerText.trim() : '';
+                    if (!prompt) {
+                        const aria = node.getAttribute('aria-label') || '';
+                        prompt = aria;
+                    }
+                    const sel = container.querySelector('select');
+                    let choices = [];
+                    let field_type = 'input';
+                    if (sel) {
+                        field_type = 'select';
+                        choices = Array.from(sel.options).map(o => o.innerText.trim()).filter(Boolean);
+                    } else if (container.querySelector('[role="combobox"], [class*="select__control"]')) {
+                        field_type = 'combobox';
+                    }
+                    return { prompt: prompt.replace(/[*:]+$/, '').trim(), choices, field_type };
+                }"""
+            )
+            if info and info.get("prompt"):
+                return info
+        except Exception:
+            pass
+
+        ctx = await self._extract_element_context(err_el, scope=target)
+        return {"prompt": ctx.get("prompt", ""), "choices": [], "field_type": "input"}
+
     async def _execute_universal_multistep_flow(
         self,
         pdf_path: Path,
@@ -232,94 +356,136 @@ class AdaptiveExternalApplyEngine:
         dry_run: bool,
         max_steps: int,
         job_info: Optional[Dict[str, Any]] = None,
+        portal_type: str = "universal_custom",
+        submit_selector: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Iteratively analyze screen layout, upload resume, populate candidate profile,
-        answer questionnaires via Profile Repo & LLM, and navigate multi-step wizards.
+        answer questionnaires via ScreeningQuestionAgent, and verify zero validation warnings.
         """
         report = {
-            "portal_type": "universal_custom",
+            "portal_type": portal_type,
             "steps_completed": 0,
             "fields_filled": [],
             "questions_answered": [],
+            "ai_inferred_questions": [],
             "unknown_questions": [],
+            "errors": [],
             "resume_uploaded": False,
             "status": "applied",
             "message": "",
-            "errors": [],
             "proof_screenshot": None,
         }
 
-        # Step 1: Detect active scope (page or iframe)
         scope, scope_name = await self._get_active_form_scope()
 
-        # Check if form fields are visible on landing; if not, look for entry apply trigger
         has_fields = await self._has_form_fields(scope)
         if not has_fields:
             logger.info("Adaptive ATS: No form fields visible on landing page. Searching for apply entry trigger...")
             triggered = await self._find_and_engage_apply_trigger(self.page)
             if triggered:
                 await asyncio.sleep(2.5)
-                # Re-evaluate active form scope in case clicking apply loaded an iframe
                 scope, scope_name = await self._get_active_form_scope()
 
         for step_idx in range(1, max_steps + 1):
-            logger.info(f"Adaptive ATS: Analyzing screen at Step {step_idx} of {max_steps} (Scope: {scope_name})...")
+            logger.info(f"Adaptive ATS [{portal_type.upper()}]: Analyzing screen at Step {step_idx} of {max_steps} (Scope: {scope_name})...")
             await self._dismiss_overlays_and_cookies(scope)
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(1.2)
 
-            # Re-check scope if needed
             if not await self._has_form_fields(scope):
                 scope, scope_name = await self._get_active_form_scope()
 
-            # A. Upload candidate persistent resume if file input is present
+            # A. Upload candidate persistent resume
             if not report["resume_uploaded"]:
                 uploaded = await self._upload_file(pdf_path, scope=scope)
                 if uploaded:
                     report["resume_uploaded"] = True
                     report["fields_filled"].append("resume_pdf")
 
-            # B. Fill standard personal fields (Name, Email, Phone, Location, URLs, CTC, Experience)
+            # B. Fill standard personal fields (strictly skipping ARIA comboboxes)
             std_fields = await self._fill_standard_contact_fields(scope=scope, is_dubai=is_dubai)
             report["fields_filled"].extend(std_fields)
 
-            # C. Discover and adaptively answer custom questionnaires via Profile & LLM
-            step_qa = await self._adaptively_answer_visible_questions(scope=scope, is_dubai=is_dubai, job_info=job_info)
+            # C. Discover & answer custom inputs, selects, radios, AND React-Select comboboxes
+            step_qa = await self._adaptively_answer_visible_questions(
+                scope=scope, is_dubai=is_dubai, job_info=job_info
+            )
             report["questions_answered"].extend(step_qa.get("answered", []))
+            report["ai_inferred_questions"].extend(step_qa.get("ai_inferred", []))
             if step_qa.get("unknown"):
                 report["unknown_questions"].extend(step_qa["unknown"])
 
-            # D. Auto-check consent, privacy, and terms checkboxes
+            # D. Auto-check consent checkboxes
             await self._accept_all_consent_checkboxes(scope=scope)
-
             report["steps_completed"] = step_idx
 
-            # E. Check for Submit button on current step
-            submit_btn = await self._find_submit_button(scope=scope)
-            if submit_btn and await submit_btn.is_visible():
-                btn_txt = (await submit_btn.inner_text()).strip()
-                logger.info(f"Adaptive ATS: Located final Submit button ('{btn_txt}') on step {step_idx}.")
-                settings.SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
-                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                proof_file = settings.SCREENSHOTS_DIR / f"ats_verification_{timestamp}.png"
+            # E. Scan for any pre-existing or live validation errors before proceeding
+            val_errors = await self._scan_screen_validation_errors(scope=scope)
+            if val_errors:
+                self._merge_unique_unknowns(report["unknown_questions"], val_errors)
+                report["errors"].extend([ve["prompt"] for ve in val_errors])
+
+            # F. Check for Final Submit Button
+            submit_btn = None
+            if submit_selector:
                 try:
-                    await self.page.screenshot(path=str(proof_file), full_page=True)
-                    report["proof_screenshot"] = str(proof_file)
-                except Exception as sc_err:
-                    logger.debug(f"Adaptive ATS screenshot capture failed: {sc_err}")
+                    cand = await scope.query_selector(submit_selector)
+                    if cand and await cand.is_visible():
+                        submit_btn = cand
+                except Exception:
+                    pass
+            if not submit_btn:
+                submit_btn = await self._find_submit_button(scope=scope)
+
+            if submit_btn and await submit_btn.is_visible():
+                btn_txt = (await submit_btn.inner_text() or "Submit").strip()
+                logger.info(f"Adaptive ATS: Located final Submit button ('{btn_txt}') on step {step_idx}.")
+
+                # Always check if there are flagged/incapable questions or red validation errors!
+                if report["unknown_questions"]:
+                    proof = await self._capture_proof_screenshot(prefix=f"{portal_type}_flagged")
+                    report["proof_screenshot"] = proof
+                    flagged_names = ", ".join(q["prompt"][:45] for q in report["unknown_questions"][:3])
+                    report["status"] = "needs_user_answer"
+                    report["message"] = (
+                        f"Paused before submit: {len(report['unknown_questions'])} question(s) flagged for your input ({flagged_names})."
+                    )
+                    logger.warning(f"Adaptive ATS: {report['message']}")
+                    return report
 
                 if dry_run:
+                    report["proof_screenshot"] = await self._capture_proof_screenshot(prefix=f"{portal_type}_dryrun")
                     report["status"] = "applied"
-                    report["message"] = f"Adaptive form filled across {step_idx} step(s). Verified in safe dry-run mode."
-                    logger.info("Adaptive ATS: Safe dry-run verified. Preserving form without final submission.")
+                    report["message"] = (
+                        f"Adaptive {portal_type.upper()} form populated across {step_idx} step(s) with 0 missing required fields. "
+                        f"({len(report['ai_inferred_questions'])} AI-inferred answers ready for review)."
+                    )
+                    logger.info("Adaptive ATS: Safe dry-run verified cleanly without red warnings.")
                     return report
                 else:
-                    logger.info("Adaptive ATS: Live Mode. Submitting external application...")
+                    logger.info("Adaptive ATS: Live Mode. Clicking Submit button...")
                     try:
                         await submit_btn.scroll_into_view_if_needed()
                         await submit_btn.click()
                         await asyncio.sleep(4)
+
+                        # Post-Submit Check: Did red validation errors block the form from submitting?!
+                        post_errors = await self._scan_screen_validation_errors(scope=scope)
+                        if post_errors:
+                            self._merge_unique_unknowns(report["unknown_questions"], post_errors)
+                            report["errors"].extend([ve["prompt"] for ve in post_errors])
+                            report["proof_screenshot"] = await self._capture_proof_screenshot(prefix=f"{portal_type}_validation_blocked")
+                            flagged_names = ", ".join(q["prompt"][:45] for q in report["unknown_questions"][:3])
+                            report["status"] = "needs_user_answer"
+                            report["message"] = (
+                                f"Submission blocked by red validation errors on {len(post_errors)} field(s): {flagged_names}. "
+                                f"Flagged to Dashboard Action Center."
+                            )
+                            logger.error(f"Adaptive ATS: {report['message']}")
+                            return report
+
+                        report["proof_screenshot"] = await self._capture_proof_screenshot(prefix=f"{portal_type}_submitted")
                         report["status"] = "applied"
-                        report["message"] = f"External application submitted successfully across {step_idx} step(s)."
+                        report["message"] = f"External {portal_type.upper()} application submitted successfully across {step_idx} step(s)."
                         return report
                     except Exception as e:
                         logger.error(f"Adaptive ATS: Error clicking submit button: {e}")
@@ -328,7 +494,7 @@ class AdaptiveExternalApplyEngine:
                         report["message"] = f"Failed to click submit button: {e}"
                         return report
 
-            # F. Check for Next / Continue / Proceed button for multi-step flows
+            # G. Check for Next / Continue / Proceed button
             next_btn = await self._find_next_button(scope=scope)
             if next_btn and await next_btn.is_visible():
                 btn_text = (await next_btn.inner_text()).strip()
@@ -338,24 +504,39 @@ class AdaptiveExternalApplyEngine:
                     await next_btn.click()
                     await asyncio.sleep(2.5)
                     await self.page.wait_for_load_state("domcontentloaded")
-                    continue  # Proceed to next step iteration
+                    continue
                 except Exception as step_err:
                     logger.warning(f"Adaptive ATS: Failed clicking progression button: {step_err}")
                     break
             else:
-                # Neither Next nor Submit button found — we are on single-page or completed
-                logger.info("Adaptive ATS: No further progression buttons identified. Form analysis & filling complete.")
+                logger.info("Adaptive ATS: No further progression buttons identified. Form analysis cycle complete.")
                 break
 
-        # Fallback summary if loop finished without explicit return
-        if not report["message"]:
+        # Final status evaluation if loop exited without hitting Submit
+        if report["unknown_questions"]:
+            report["proof_screenshot"] = await self._capture_proof_screenshot(prefix=f"{portal_type}_flagged")
+            report["status"] = "needs_user_answer"
+            flagged_names = ", ".join(q["prompt"][:45] for q in report["unknown_questions"][:3])
+            report["message"] = f"Paused: {len(report['unknown_questions'])} unanswered field(s) flagged ({flagged_names})."
+        elif not report["message"]:
+            report["proof_screenshot"] = await self._capture_proof_screenshot(prefix=f"{portal_type}_complete")
             report["status"] = "applied"
-            report["message"] = f"Adaptive ATS form populated across {report['steps_completed']} step(s)."
+            report["message"] = f"Adaptive {portal_type.upper()} form populated across {report['steps_completed']} step(s)."
 
         return report
 
+    @staticmethod
+    def _merge_unique_unknowns(target_list: List[Dict[str, Any]], new_items: List[Dict[str, Any]]) -> None:
+        """Append items without duplicating prompt keys."""
+        existing = {x.get("prompt", "").strip().lower() for x in target_list}
+        for item in new_items:
+            p = (item.get("prompt") or "").strip().lower()
+            if p and p not in existing:
+                existing.add(p)
+                target_list.append(item)
+
     # =========================================================================
-    # FIELD DISCOVERY & LLM-POWERED QUESTION SOLVER
+    # FIELD DISCOVERY & AGENT-POWERED QUESTION SOLVER
     # =========================================================================
     async def _answer_with_llm_or_profile(
         self,
@@ -363,98 +544,18 @@ class AdaptiveExternalApplyEngine:
         choices: Optional[List[str]] = None,
         is_dubai: bool = False,
         is_textarea: bool = False,
-    ) -> Tuple[str, bool]:
-        """Resolve candidate answer using Profile Repository rule matching or LLMRouter failover.
-
-        Guarantees that long multi-sentence career pitch paragraphs are NEVER injected into short text inputs.
-        """
-        prompt_clean = prompt.strip()
-        ans_details = self.profile_repo.get_answer_details(prompt_clean, choices=choices, is_dubai=is_dubai)
-
-        if ans_details.get("is_known") and ans_details.get("answer"):
-            return str(ans_details["answer"]), True
-
-        # If choice-based, check if we have a match
-        candidate_ans = ans_details.get("answer", "")
-        if choices and candidate_ans:
-            return str(candidate_ans), ans_details.get("is_known", False)
-
-        # Call LLMRouter for unknown custom questions
-        if prompt_clean and len(prompt_clean) > 3:
-            logger.info(f"Adaptive ATS: Invoking LLMRouter to analyze custom screening prompt: '{prompt_clean[:60]}'")
-            try:
-                profile_summary = {
-                    "candidate_name": "Aneeket Deo",
-                    "email": "aneeketdeowork@gmail.com",
-                    "phone": "+919922425315",
-                    "current_location": "Pune, India",
-                    "country": "India",
-                    "citizenship": "Indian",
-                    "target_locations": ["Pune, India", "Dubai, UAE"],
-                    "experience_years": 3,
-                    "headline": "Senior GenAI Developer & Autonomous Agent Architect (Python, LangGraph, CrewAI, AutoGen, RAG)",
-                    "current_employer": "Enterprise AI Solutions",
-                    "current_designation": "GenAI Systems Engineer",
-                    "notice_period": "30 days (Currently serving notice period)",
-                    "current_ctc": "14 LPA",
-                    "expected_ctc": "18.5 - 21 LPA (Dubai: AED 20,000 / month)",
-                    "education": "Bachelor of Engineering (B.E.) in Computer Science, Savitribai Phule Pune University (2021)",
-                    "holding_offers": "Yes, active offer of 14 LPA",
-                    "work_authorization": "Authorized to work in India (Citizen). Require visa sponsorship for UAE.",
-                    "blood_relatives_in_company": "No",
-                    "criminal_record": "No",
-                    "conflict_of_interest": "No",
-                    "former_employee": "No",
-                }
-                system_prompt = (
-                    "You are an AI assistant answering job application screening questions accurately for candidate Aneeket Deo.\n"
-                    f"Candidate Profile: {profile_summary}\n\n"
-                    "Instructions:\n"
-                    "- If multiple choices are provided, select EXACTLY one of the provided choices.\n"
-                    "- If the question asks for numeric values (e.g. years of experience, days of notice), output digits only.\n"
-                    "- If it is a short text field, keep answer concise (under 5 words).\n"
-                    "- If it is an open textarea (pitch/cover letter/summary), write an impactful 2-sentence engineering summary.\n"
-                    "- Never invent facts not in profile.\n"
-                    "- Output ONLY the final answer text with no surrounding quotes or markdown."
-                )
-                user_prompt = f"Question: {prompt_clean}\nChoices: {choices or 'None'}\nIs Multi-line Textarea: {is_textarea}"
-                llm_response = await self.llm_router.generate(prompt=user_prompt, system_prompt=system_prompt)
-                if llm_response and llm_response.strip():
-                    clean_ans = llm_response.strip().strip('"').strip("'")
-                    if choices:
-                        # Match closest choice
-                        for c in choices:
-                            if c.lower() in clean_ans.lower() or clean_ans.lower() in c.lower():
-                                clean_ans = c
-                                break
-                    # Cache to profile QA bank
-                    self.profile_repo.add_qa_answer(prompt_clean, clean_ans)
-                    return clean_ans, True
-            except Exception as e:
-                logger.warning(f"Adaptive ATS: LLM question generation notice: {e}")
-
-        # Safe heuristic fallbacks
-        if choices:
-            # Check for negative answers on disqualifier prompts
-            if any(w in prompt_clean.lower() for w in ["relative", "conflict", "felony", "criminal", "misdemeanor"]):
-                for c in choices:
-                    if "no" in c.lower() or "none" in c.lower():
-                        return c, True
-            # Check for positive on qualification prompts
-            for c in choices:
-                if c.lower() in ["yes", "30 days", "immediate", "full time", "bachelor", "engineering"]:
-                    return c, True
-            return choices[0], False
-
-        if is_textarea:
-            return (
-                "Over 3 years of hands-on experience building production autonomous agent workflows "
-                "(LangGraph, AutoGen, CrewAI) and hybrid retrieval RAG systems in Python. "
-                "Demonstrated impact automating 70% of IT incidents and slashing contract review latency by 60%. "
-                "Excited to contribute to mission-critical engineering initiatives."
-            ), True
-
-        return "", False
+        field_type: str = "text",
+        job_info: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Delegate screening question resolution to ProfileRepository & ScreeningQuestionAgent."""
+        effective_type = "textarea" if is_textarea else field_type
+        return await self.screening_agent.answer_question(
+            question=prompt,
+            choices=choices,
+            field_type=effective_type,
+            is_dubai=is_dubai,
+            job_info=job_info,
+        )
 
     async def _adaptively_answer_visible_questions(
         self,
@@ -462,11 +563,11 @@ class AdaptiveExternalApplyEngine:
         is_dubai: bool = False,
         job_info: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Scan all visible interactive elements (text, textareas, selects, radio buttons)
-        and match their prompts adaptively against Candidate Profile and LLMRouter.
+        """Scan all visible interactive elements (textareas, text inputs, selects,
+        ARIA/React-Select comboboxes, radio groups) and resolve via ScreeningQuestionAgent.
         """
         target = scope or self.page
-        results = {"answered": [], "unknown": []}
+        results: Dict[str, List[Dict[str, Any]]] = {"answered": [], "ai_inferred": [], "unknown": []}
 
         # 1. Textareas (open-ended questions / cover pitches)
         textareas = await target.query_selector_all("textarea:visible")
@@ -474,7 +575,7 @@ class AdaptiveExternalApplyEngine:
             try:
                 curr_val = (await ta.input_value() or "").strip()
                 if curr_val:
-                    continue  # Already filled
+                    continue
 
                 ctx = await self._extract_element_context(ta, scope=target)
                 prompt = ctx["prompt"]
@@ -482,51 +583,71 @@ class AdaptiveExternalApplyEngine:
                     continue
 
                 logger.info(f"Adaptive ATS: Detected open-ended question: '{prompt[:60]}...'")
-                answer_text, is_known = await self._answer_with_llm_or_profile(
-                    prompt=prompt, is_dubai=is_dubai, is_textarea=True
+                res = await self._answer_with_llm_or_profile(
+                    prompt=prompt, is_dubai=is_dubai, is_textarea=True, field_type="textarea", job_info=job_info
                 )
-                if answer_text:
-                    await ta.fill(answer_text)
-                    results["answered"].append({"prompt": prompt, "answer": answer_text})
+                if res["capable"] and res["answer"]:
+                    await ta.fill(res["answer"])
+                    entry = {"prompt": prompt, "answer": res["answer"], "reasoning": res.get("reasoning", ""), "confidence": res.get("confidence", 0.9)}
+                    results["answered"].append(entry)
+                    if res.get("needs_human_review"):
+                        results["ai_inferred"].append(entry)
+                else:
+                    results["unknown"].append({"prompt": prompt, "element": "textarea", "choices": [], "reasoning": res.get("reasoning", "")})
             except Exception as e:
                 logger.debug(f"Adaptive ATS: Notice handling textarea: {e}")
 
-        # 2. Text / Number Inputs (Custom question text inputs)
+        # 2. Plain Text / Number Inputs (strictly EXCLUDING React-Select / ARIA combobox inputs!)
         inputs = await target.query_selector_all(
             "input[type='text']:visible, input[type='number']:visible, input:not([type]):visible"
         )
         for inp in inputs:
             try:
+                role = (await inp.get_attribute("role") or "").lower()
+                cls_attr = (await inp.get_attribute("class") or "").lower()
+                aria_auto = (await inp.get_attribute("aria-autocomplete") or "").lower()
+                # Skip custom combobox search inputs! Handled separately in Step 5
+                if role == "combobox" or "select__input" in cls_attr or aria_auto == "list":
+                    continue
+
                 curr_val = (await inp.input_value() or "").strip()
                 if curr_val:
-                    continue  # Already populated
+                    continue
 
                 ctx = await self._extract_element_context(inp, scope=target)
                 prompt = ctx["prompt"]
                 if not prompt or len(prompt) < 3:
                     continue
 
-                # Skip standard fields already handled by standard contact filler
                 if any(k in prompt.lower() for k in [
                     "first name", "last name", "full name", "email", "phone", "mobile",
                     "linkedin", "github", "portfolio", "website", "search"
                 ]):
                     continue
 
-                answer_str, is_known = await self._answer_with_llm_or_profile(
-                    prompt=prompt, is_dubai=is_dubai, is_textarea=False
+                inp_type = (await inp.get_attribute("type") or "text").lower()
+                res = await self._answer_with_llm_or_profile(
+                    prompt=prompt, is_dubai=is_dubai, is_textarea=False, field_type=inp_type, job_info=job_info
                 )
 
-                if answer_str:
-                    logger.info(f"Adaptive ATS: Answering custom field '{prompt[:40]}' -> '{answer_str}'")
-                    await inp.fill(str(answer_str))
-                    results["answered"].append({"prompt": prompt, "answer": answer_str})
+                if res["capable"] and res["answer"]:
+                    logger.info(f"Adaptive ATS: Answering custom field '{prompt[:45]}' -> '{res['answer']}'")
+                    await inp.fill(str(res["answer"]))
+                    entry = {"prompt": prompt, "answer": str(res["answer"]), "reasoning": res.get("reasoning", ""), "confidence": res.get("confidence", 0.9)}
+                    results["answered"].append(entry)
+                    if res.get("needs_human_review"):
+                        results["ai_inferred"].append(entry)
                 else:
-                    results["unknown"].append({"prompt": prompt, "element": "input"})
+                    results["unknown"].append({
+                        "prompt": prompt,
+                        "element": "input",
+                        "choices": [],
+                        "reasoning": res.get("reasoning", "Agent marked incapable of answering custom text input."),
+                    })
             except Exception as e:
                 logger.debug(f"Adaptive ATS: Notice handling text input: {e}")
 
-        # 3. Select Dropdowns (<select>)
+        # 3. Native Select Dropdowns (<select>)
         selects = await target.query_selector_all("select:visible")
         for sel in selects:
             try:
@@ -538,27 +659,34 @@ class AdaptiveExternalApplyEngine:
                 if not prompt or not opt_texts:
                     continue
 
-                chosen_opt, _ = await self._answer_with_llm_or_profile(
-                    prompt=prompt, choices=opt_texts, is_dubai=is_dubai, is_textarea=False
+                res = await self._answer_with_llm_or_profile(
+                    prompt=prompt, choices=opt_texts, is_dubai=is_dubai, is_textarea=False, field_type="select", job_info=job_info
                 )
+                chosen_opt = res.get("answer") if res["capable"] else None
 
-                # Find best matching option value
                 matched_val = None
-                for opt in options:
-                    t = (await opt.inner_text()).strip()
-                    v = await opt.get_attribute("value") or t
-                    if chosen_opt and (chosen_opt.lower() in t.lower() or t.lower() in chosen_opt.lower()):
-                        matched_val = v
-                        break
+                if chosen_opt:
+                    for opt in options:
+                        t = (await opt.inner_text()).strip()
+                        v = await opt.get_attribute("value") or t
+                        if chosen_opt.lower() == t.lower() or chosen_opt.lower() in t.lower() or t.lower() in chosen_opt.lower():
+                            matched_val = v
+                            break
 
                 if matched_val:
-                    logger.info(f"Adaptive ATS: Selecting dropdown option for '{prompt[:40]}' -> '{chosen_opt}'")
+                    logger.info(f"Adaptive ATS: Selecting native dropdown '{prompt[:40]}' -> '{chosen_opt}'")
                     await sel.select_option(value=matched_val)
-                    results["answered"].append({"prompt": prompt, "answer": chosen_opt})
-                elif len(options) > 1:
-                    # Select first non-empty option if placeholder
-                    default_v = await options[1].get_attribute("value") or (await options[1].inner_text()).strip()
-                    await sel.select_option(value=default_v)
+                    entry = {"prompt": prompt, "answer": chosen_opt, "choices": opt_texts, "reasoning": res.get("reasoning", ""), "confidence": res.get("confidence", 0.9)}
+                    results["answered"].append(entry)
+                    if res.get("needs_human_review"):
+                        results["ai_inferred"].append(entry)
+                else:
+                    results["unknown"].append({
+                        "prompt": prompt,
+                        "element": "select",
+                        "choices": opt_texts,
+                        "reasoning": res.get("reasoning", "Could not select confident dropdown option."),
+                    })
             except Exception as e:
                 logger.debug(f"Adaptive ATS: Notice handling select: {e}")
 
@@ -566,33 +694,188 @@ class AdaptiveExternalApplyEngine:
         radio_groups = await self._group_radio_buttons(scope=target)
         for group_name, group_radios in radio_groups.items():
             try:
-                # Check if group already has a checked option
-                already_checked = False
-                for r in group_radios:
-                    if await r["element"].is_checked():
-                        already_checked = True
-                        break
+                already_checked = any([await r["element"].is_checked() for r in group_radios])
                 if already_checked:
                     continue
 
                 prompt = group_radios[0]["prompt"]
                 choices = [r["label"] for r in group_radios if r["label"]]
 
-                target_choice, _ = await self._answer_with_llm_or_profile(
-                    prompt=prompt, choices=choices, is_dubai=is_dubai, is_textarea=False
+                res = await self._answer_with_llm_or_profile(
+                    prompt=prompt, choices=choices, is_dubai=is_dubai, is_textarea=False, field_type="radio", job_info=job_info
                 )
+                target_choice = res.get("answer") if res["capable"] else ""
 
+                clicked = False
                 for r in group_radios:
                     lbl = r["label"]
                     if target_choice and (target_choice.lower() in lbl.lower() or lbl.lower() in target_choice.lower()):
                         await r["element"].check()
                         logger.info(f"Adaptive ATS: Checked radio '{lbl}' for '{prompt[:40]}'")
-                        results["answered"].append({"prompt": prompt, "answer": lbl})
+                        entry = {"prompt": prompt, "answer": lbl, "choices": choices, "reasoning": res.get("reasoning", ""), "confidence": res.get("confidence", 0.9)}
+                        results["answered"].append(entry)
+                        if res.get("needs_human_review"):
+                            results["ai_inferred"].append(entry)
+                        clicked = True
                         break
+
+                if not clicked:
+                    results["unknown"].append({
+                        "prompt": prompt,
+                        "element": "radio",
+                        "choices": choices,
+                        "reasoning": res.get("reasoning", "Agent could not determine confident radio selection."),
+                    })
             except Exception as e:
                 logger.debug(f"Adaptive ATS: Notice handling radio group: {e}")
 
+        # 5. Custom ARIA Comboboxes & React-Select Dropdowns (Greenhouse, Ashby, Lever, Workday)
+        combo_res = await self._handle_custom_dropdowns(scope=target, is_dubai=is_dubai, job_info=job_info)
+        results["answered"].extend(combo_res.get("answered", []))
+        results["ai_inferred"].extend(combo_res.get("ai_inferred", []))
+        results["unknown"].extend(combo_res.get("unknown", []))
+
         return results
+
+    async def _handle_custom_dropdowns(
+        self,
+        scope=None,
+        is_dubai: bool = False,
+        job_info: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """Detect, open, extract live choices, and fill custom React-Select / ARIA combobox dropdowns."""
+        target = scope or self.page
+        out: Dict[str, List[Dict[str, Any]]] = {"answered": [], "ai_inferred": [], "unknown": []}
+        seen_prompts: set = set()
+
+        combo_selectors = [
+            "[class*='select__control']:visible",
+            "input[role='combobox']:visible",
+            "button[aria-haspopup='listbox']:visible",
+            "div[role='combobox']:visible",
+        ]
+
+        candidates: List[ElementHandle] = []
+        for sel in combo_selectors:
+            try:
+                els = await target.query_selector_all(sel)
+                candidates.extend(els)
+            except Exception:
+                pass
+
+        for combo in candidates:
+            try:
+                if not await combo.is_visible():
+                    continue
+
+                ctx = await self._extract_element_context(combo, scope=target)
+                prompt = ctx["prompt"]
+                if not prompt or len(prompt) < 2:
+                    continue
+
+                p_key = prompt.lower().strip()
+                if p_key in seen_prompts:
+                    continue
+                seen_prompts.add(p_key)
+
+                # Check if combobox already holds a valid non-placeholder selection (e.g. "+91" Country Phone code)
+                curr_state = await combo.evaluate(
+                    """(node) => {
+                        const container = node.closest('[class*="select__control"], .select-shell, .field') || node;
+                        const singleVal = container.querySelector('[class*="singleValue"], [class*="single-value"]');
+                        if (singleVal && singleVal.innerText.trim()) return singleVal.innerText.trim();
+                        if (node.tagName === 'BUTTON') return node.innerText.trim();
+                        if (node.value && node.value.trim()) return node.value.trim();
+                        return '';
+                    }"""
+                )
+                curr_l = (curr_state or "").strip().lower()
+                if curr_l and curr_l not in ("select...", "select", "choose...", "choose", "-- select --", "none"):
+                    logger.debug(f"Adaptive ATS: Skipping already-selected combobox '{prompt[:40]}' (val='{curr_state}')")
+                    continue
+
+                # Open dropdown to inspect live rendered options
+                await combo.scroll_into_view_if_needed()
+                await combo.click(force=True)
+                await asyncio.sleep(0.45)
+
+                option_els = await self.page.query_selector_all(
+                    "div[id*='-option-']:visible, .select__option:visible, [role='listbox'] [role='option']:visible, ul[role='listbox'] li:visible"
+                )
+                if not option_els and target != self.page:
+                    option_els = await target.query_selector_all(
+                        "div[id*='-option-']:visible, .select__option:visible, [role='listbox'] [role='option']:visible, ul[role='listbox'] li:visible"
+                    )
+
+                opt_pairs: List[Tuple[str, ElementHandle]] = []
+                for oel in option_els:
+                    otxt = (await oel.inner_text() or "").strip()
+                    if otxt and otxt.lower() not in ("select...", "no options"):
+                        opt_pairs.append((otxt, oel))
+
+                opt_texts = [p[0] for p in opt_pairs]
+                if not opt_texts:
+                    # Dismiss menu if empty
+                    await self.page.keyboard.press("Escape")
+                    continue
+
+                logger.info(f"Adaptive ATS: Combobox '{prompt[:50]}' live options: {opt_texts[:6]}")
+                res = await self._answer_with_llm_or_profile(
+                    prompt=prompt,
+                    choices=opt_texts,
+                    is_dubai=is_dubai,
+                    is_textarea=False,
+                    field_type="combobox",
+                    job_info=job_info,
+                )
+
+                if res["capable"] and res["answer"]:
+                    chosen_str = res["answer"]
+                    clicked = False
+                    for otxt, oel in opt_pairs:
+                        if otxt.strip().lower() == chosen_str.strip().lower():
+                            await oel.click(force=True)
+                            clicked = True
+                            break
+                    if not clicked:
+                        for otxt, oel in opt_pairs:
+                            if chosen_str.lower() in otxt.lower() or otxt.lower() in chosen_str.lower():
+                                await oel.click(force=True)
+                                clicked = True
+                                break
+
+                    if clicked:
+                        logger.info(f"Adaptive ATS: Selected combobox '{prompt[:45]}' -> '{chosen_str}'")
+                        entry = {
+                            "prompt": prompt,
+                            "answer": chosen_str,
+                            "choices": opt_texts,
+                            "reasoning": res.get("reasoning", ""),
+                            "confidence": res.get("confidence", 0.9),
+                        }
+                        out["answered"].append(entry)
+                        if res.get("needs_human_review"):
+                            out["ai_inferred"].append(entry)
+                        await asyncio.sleep(0.3)
+                        continue
+
+                # Incapable or failed to click -> Close dropdown cleanly & flag to dashboard
+                await self.page.keyboard.press("Escape")
+                await asyncio.sleep(0.2)
+                out["unknown"].append({
+                    "prompt": prompt,
+                    "element": "combobox",
+                    "choices": opt_texts,
+                    "reasoning": res.get("reasoning", "Agent could not determine a valid selection."),
+                })
+            except Exception as e:
+                logger.debug(f"Adaptive ATS: Notice handling custom combobox: {e}")
+                try:
+                    await self.page.keyboard.press("Escape")
+                except Exception:
+                    pass
+
+        return out
 
     # =========================================================================
     # ELEMENT CONTEXT & METADATA EXTRACTION
@@ -611,7 +894,6 @@ class AdaptiveExternalApplyEngine:
             if lbl:
                 label_text = (await lbl.inner_text()).strip()
 
-        # Check ancestor label if direct label[for] wasn't found
         if not label_text:
             try:
                 parent_lbl = await el.evaluate_handle("node => node.closest('label')")
@@ -620,20 +902,24 @@ class AdaptiveExternalApplyEngine:
             except Exception:
                 pass
 
-        # Check fieldset or enclosing form-group container
-        container_text = ""
+        # Check enclosing container's <label> or header line (handles React-Select divs inside .field)
+        container_label = ""
         try:
-            container = await el.evaluate_handle(
-                "node => node.closest('.form-group, .field, fieldset, [class*=\"question\"], [class*=\"form-row\"], .form-item')"
+            container_label = await el.evaluate(
+                """(node) => {
+                    const container = node.closest('.field, .form-group, .select-shell, fieldset, [class*="question"], [class*="form-row"], .form-item');
+                    if (!container) return '';
+                    const lbl = container.querySelector('label');
+                    if (lbl && lbl.innerText.trim()) return lbl.innerText.trim();
+                    return container.innerText.split('\\n')[0].trim();
+                }"""
             )
-            if container:
-                container_text = (await container.inner_text()).strip()
-                container_text = container_text.split("\n")[0].strip()
         except Exception:
             pass
 
-        # Synthesize prompt
-        prompt = label_text or aria_label or placeholder or container_text or name_attr
+        # Prefer explicit label tags over placeholder ('Select...')
+        clean_placeholder = "" if placeholder.lower().strip() in ("select...", "select", "choose...") else placeholder
+        prompt = label_text or container_label or aria_label or clean_placeholder or name_attr
         prompt = re.sub(r"[\*\:]+", "", prompt).strip()
 
         return {
@@ -641,7 +927,7 @@ class AdaptiveExternalApplyEngine:
             "id": id_attr,
             "name": name_attr,
             "placeholder": placeholder,
-            "label": label_text,
+            "label": label_text or container_label,
         }
 
     async def _group_radio_buttons(self, scope=None) -> Dict[str, List[Dict[str, Any]]]:
@@ -716,22 +1002,22 @@ class AdaptiveExternalApplyEngine:
         ], urls.get("portfolio", ""), scope=target):
             filled.append("portfolio")
 
-        # 5. Location / Address / City / Country
+        # 5. Location / Address / City / Country (skipping ARIA combobox inputs)
         loc_city = "Dubai" if is_dubai else "Pune"
         country_name = "United Arab Emirates" if is_dubai else "India"
         await self._fill_first(["input[name*='city' i]", "input[placeholder*='City' i]", "[data-automation-id*='city' i]"], loc_city, scope=target)
         await self._fill_first(["input[name*='state' i]", "input[placeholder*='State' i]"], "Maharashtra", scope=target)
-        await self._fill_first(["input[name*='country' i]", "input[placeholder*='Country' i]"], country_name, scope=target)
+        await self._fill_first(["input[name*='country' i]:not([role='combobox'])", "input[placeholder*='Country' i]:not([role='combobox'])"], country_name, scope=target)
         await self._fill_first(["input[name*='postal' i]", "input[name*='zip' i]", "input[placeholder*='Postal' i]", "input[placeholder*='Zip' i]"], "411057", scope=target)
         await self._fill_first(["input[name*='address' i]", "input[placeholder*='Address' i]"], "Pune, Maharashtra, India", scope=target)
 
         # 6. Current Company & Title
         await self._fill_first(["input[name*='company' i]", "input[name*='employer' i]", "input[placeholder*='Current Company' i]"], "Enterprise AI Solutions", scope=target)
         await self._fill_first(["input[name*='title' i]", "input[name*='designation' i]", "input[placeholder*='Current Title' i]"], "GenAI Systems Engineer", scope=target)
-        await self._fill_first(["input[name*='notice' i]", "input[placeholder*='Notice Period' i]"], "30 days (Serving notice period)", scope=target)
+        await self._fill_first(["input[name*='notice' i]", "input[placeholder*='Notice Period' i]"], "30 days", scope=target)
 
         # 7. Salary / Compensation
-        salary_text = "AED 18,000 – 22,000 / month" if is_dubai else "18 - 21 LPA"
+        salary_text = "AED 18,000 – 22,000 / month" if is_dubai else "18.5 LPA"
         await self._fill_first(["input[name*='salary' i]", "input[name*='ctc' i]", "input[placeholder*='Salary' i]"], salary_text, scope=target)
 
         return filled
@@ -739,73 +1025,57 @@ class AdaptiveExternalApplyEngine:
     # =========================================================================
     # REPEATABLE ATS FLOWS: LEVER, GREENHOUSE, SMARTRECRUITERS, ASHBY
     # =========================================================================
-    async def _apply_lever_flow(self, pdf_path: Path, is_dubai: bool, dry_run: bool) -> Dict[str, Any]:
+    async def _apply_lever_flow(self, pdf_path: Path, is_dubai: bool, dry_run: bool, job_info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Specialized Lever application handler (jobs.lever.co/*)."""
-        logger.info("Lever Flow: Engaging optimized screen population...")
-        scope, _ = await self._get_active_form_scope()
-        await self._fill_standard_contact_fields(scope=scope, is_dubai=is_dubai)
-        await self._upload_file(pdf_path, scope=scope)
-        await self._adaptively_answer_visible_questions(scope=scope, is_dubai=is_dubai)
-        await self._accept_all_consent_checkboxes(scope=scope)
+        logger.info("Lever Flow: Engaging full screen-analysis & validation pipeline...")
+        return await self._execute_universal_multistep_flow(
+            pdf_path=pdf_path,
+            is_dubai=is_dubai,
+            dry_run=dry_run,
+            max_steps=3,
+            job_info=job_info,
+            portal_type="lever",
+            submit_selector="button[data-qa='btn-submit'], button:has-text('Submit Application')",
+        )
 
-        submit_btn = await scope.query_selector("button[data-qa='btn-submit'], button:has-text('Submit Application')")
-        if submit_btn and not dry_run:
-            await submit_btn.click()
-            await asyncio.sleep(3)
-            return {"portal_type": "lever", "status": "applied", "message": "Lever application submitted successfully."}
-
-        return {"portal_type": "lever", "status": "applied", "message": "Lever application verified in safe dry-run mode."}
-
-    async def _apply_greenhouse_flow(self, pdf_path: Path, is_dubai: bool, dry_run: bool) -> Dict[str, Any]:
+    async def _apply_greenhouse_flow(self, pdf_path: Path, is_dubai: bool, dry_run: bool, job_info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Specialized Greenhouse application handler (boards.greenhouse.io/*)."""
-        logger.info("Greenhouse Flow: Engaging optimized screen population...")
-        scope, _ = await self._get_active_form_scope()
-        await self._fill_standard_contact_fields(scope=scope, is_dubai=is_dubai)
-        await self._upload_file(pdf_path, scope=scope)
-        await self._adaptively_answer_visible_questions(scope=scope, is_dubai=is_dubai)
-        await self._accept_all_consent_checkboxes(scope=scope)
+        logger.info("Greenhouse Flow: Engaging full screen-analysis & validation pipeline...")
+        return await self._execute_universal_multistep_flow(
+            pdf_path=pdf_path,
+            is_dubai=is_dubai,
+            dry_run=dry_run,
+            max_steps=3,
+            job_info=job_info,
+            portal_type="greenhouse",
+            submit_selector="input#submit_app, button#submit_app, button:has-text('Submit application'), button:has-text('Submit Application')",
+        )
 
-        submit_btn = await scope.query_selector("input#submit_app, button#submit_app, button:has-text('Submit Application')")
-        if submit_btn and not dry_run:
-            await submit_btn.click()
-            await asyncio.sleep(3)
-            return {"portal_type": "greenhouse", "status": "applied", "message": "Greenhouse application submitted successfully."}
-
-        return {"portal_type": "greenhouse", "status": "applied", "message": "Greenhouse application verified in safe dry-run mode."}
-
-    async def _apply_smartrecruiters_flow(self, pdf_path: Path, is_dubai: bool, dry_run: bool) -> Dict[str, Any]:
+    async def _apply_smartrecruiters_flow(self, pdf_path: Path, is_dubai: bool, dry_run: bool, job_info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Specialized SmartRecruiters application handler (smartrecruiters.com/*)."""
-        logger.info("SmartRecruiters Flow: Engaging optimized screen population...")
-        scope, _ = await self._get_active_form_scope()
-        await self._fill_standard_contact_fields(scope=scope, is_dubai=is_dubai)
-        await self._upload_file(pdf_path, scope=scope)
-        await self._adaptively_answer_visible_questions(scope=scope, is_dubai=is_dubai)
-        await self._accept_all_consent_checkboxes(scope=scope)
+        logger.info("SmartRecruiters Flow: Engaging full screen-analysis & validation pipeline...")
+        return await self._execute_universal_multistep_flow(
+            pdf_path=pdf_path,
+            is_dubai=is_dubai,
+            dry_run=dry_run,
+            max_steps=4,
+            job_info=job_info,
+            portal_type="smartrecruiters",
+            submit_selector="button[data-qa='apply-submit'], button:has-text('Submit')",
+        )
 
-        submit_btn = await scope.query_selector("button[data-qa='apply-submit'], button:has-text('Submit')")
-        if submit_btn and not dry_run:
-            await submit_btn.click()
-            await asyncio.sleep(3)
-            return {"portal_type": "smartrecruiters", "status": "applied", "message": "SmartRecruiters application submitted."}
-
-        return {"portal_type": "smartrecruiters", "status": "applied", "message": "SmartRecruiters application verified."}
-
-    async def _apply_ashby_flow(self, pdf_path: Path, is_dubai: bool, dry_run: bool) -> Dict[str, Any]:
+    async def _apply_ashby_flow(self, pdf_path: Path, is_dubai: bool, dry_run: bool, job_info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Specialized Ashby application handler (jobs.ashbyhq.com/*)."""
-        logger.info("Ashby Flow: Engaging optimized screen population...")
-        scope, _ = await self._get_active_form_scope()
-        await self._fill_standard_contact_fields(scope=scope, is_dubai=is_dubai)
-        await self._upload_file(pdf_path, scope=scope)
-        await self._adaptively_answer_visible_questions(scope=scope, is_dubai=is_dubai)
-        await self._accept_all_consent_checkboxes(scope=scope)
-
-        submit_btn = await scope.query_selector("button[type='submit']:has-text('Submit')")
-        if submit_btn and not dry_run:
-            await submit_btn.click()
-            await asyncio.sleep(3)
-            return {"portal_type": "ashby", "status": "applied", "message": "Ashby application submitted."}
-
-        return {"portal_type": "ashby", "status": "applied", "message": "Ashby application verified."}
+        logger.info("Ashby Flow: Engaging full screen-analysis & validation pipeline...")
+        return await self._execute_universal_multistep_flow(
+            pdf_path=pdf_path,
+            is_dubai=is_dubai,
+            dry_run=dry_run,
+            max_steps=3,
+            job_info=job_info,
+            portal_type="ashby",
+            submit_selector="button[type='submit']:has-text('Submit')",
+        )
 
     # =========================================================================
     # HELPER ACTIONS: FILE UPLOAD, CHECKBOXES, BUTTONS
@@ -824,7 +1094,6 @@ class AdaptiveExternalApplyEngine:
 
         logger.info(f"Adaptive ATS: Attaching candidate persistent resume: {target_path.name}")
 
-        # 1. Try direct input[type='file']
         file_selectors = [
             "input[type='file']",
             "input[name*='resume' i]",
@@ -843,7 +1112,6 @@ class AdaptiveExternalApplyEngine:
             except Exception as e:
                 logger.debug(f"File selector {sel} notice: {e}")
 
-        # 2. Try dropzone or custom button that triggers file chooser
         custom_buttons = [
             "button:has-text('Attach Resume')",
             "button:has-text('Upload Resume')",
@@ -888,6 +1156,7 @@ class AdaptiveExternalApplyEngine:
         selectors = [
             "button[type='submit']:has-text('Submit Application')",
             "button:has-text('Submit Application')",
+            "button:has-text('Submit application')",
             "button[type='submit']:has-text('Submit')",
             "button:has-text('Submit')",
             "input[type='submit'][value*='Submit Application' i]",
@@ -932,7 +1201,7 @@ class AdaptiveExternalApplyEngine:
         return None
 
     async def _fill_first(self, selectors: List[str], value: str, scope=None) -> bool:
-        """Helper to fill the first matching visible selector."""
+        """Helper to fill the first matching visible selector (skips comboboxes and pre-filled fields)."""
         if not value:
             return False
         target = scope or self.page
@@ -940,13 +1209,19 @@ class AdaptiveExternalApplyEngine:
             try:
                 el = await target.query_selector(selector)
                 if el and await el.is_visible():
+                    role = (await el.get_attribute("role") or "").lower()
+                    if role == "combobox":
+                        continue
+                    existing = (await el.input_value() or "").strip()
+                    if existing:
+                        return True
                     await el.fill(value)
                     return True
             except Exception:
                 pass
         return False
 
-    # Backwards-compatibility aliases for legacy CustomATSEngine calls
+    # Backwards-compatibility aliases
     async def fill_lever_application(self, pdf_path: Path, is_dubai: bool = False) -> bool:
         res = await self._apply_lever_flow(pdf_path, is_dubai=is_dubai, dry_run=True)
         return res["status"] in ("applied",)

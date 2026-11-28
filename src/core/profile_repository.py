@@ -277,6 +277,8 @@ class ProfileRepository:
                     if "month" in c.lower() or "immediate" in c.lower():
                         return c
                 return choices[0]
+            if "(days)" in q_lower or "in days" in q_lower:
+                return days
             return f"{days} days"
 
         # Expected CTC / Compensation (detects expected fixed ctc, expected package, etc.)
@@ -299,19 +301,21 @@ class ProfileRepository:
                 return self._find_best_numeric_choice(ctc_val, choices)
             return f"{ctc_val} LPA"
 
-        if "total experience" in q_lower or "overall experience" in q_lower or "years of experience" in q_lower:
-            yoe = str(personal.get("years_of_experience", 3))
+        if any(w in q_lower for w in ["total experience", "overall experience", "years of experience", "total relevant experience", "relevant experience", "python experience", "genai experience"]):
+            yoe = float(personal.get("relevant_experience_years", personal.get("years_of_experience", 3)))
+            if "month" in q_lower:
+                months = int(round(yoe * 12))
+                if choices:
+                    return self._find_best_numeric_choice(float(months), choices)
+                return str(months)
             if choices:
-                return self._find_best_numeric_choice(float(yoe), choices)
-            return yoe
-
-        if any(w in q_lower for w in ["python experience", "genai experience", "relevant experience"]):
-            yoe = str(personal.get("relevant_experience_years", 3))
-            if choices:
-                return self._find_best_numeric_choice(float(yoe), choices)
-            return yoe
+                return self._find_best_numeric_choice(yoe, choices)
+            return str(int(yoe) if yoe.is_integer() else yoe)
 
         if any(w in q_lower for w in ["interview", "available to attend", "virtual interview"]):
+            return self._match_or_value("Yes", choices)
+
+        if any(w in q_lower for w in ["hybrid", "open to hybrid", "work from office", "wfh"]):
             return self._match_or_value("Yes", choices)
 
         if "relocate" in q_lower or "relocation" in q_lower or "willing to work in" in q_lower:
@@ -424,12 +428,14 @@ class ProfileRepository:
             edu = profile.get("education", {}).get("degree", "Bachelor of Engineering (B.E.) / B.Tech in Computer Science")
             return self._match_or_value(edu, choices)
 
-        # 2. Check QA Bank Keys (with token overlap matching)
+        # 2. Check QA Bank Keys (strict matching: no 1-word partial match on 2-word keys)
         q_tokens = set(re.findall(r"\w+", q_lower))
         for key, val in qa.items():
             key_clean = key.replace("_", " ")
             key_tokens = set(re.findall(r"\w+", key_clean))
-            if key_clean in q_lower or key_tokens.issubset(q_tokens) or (len(key_tokens) >= 2 and len(key_tokens.intersection(q_tokens)) >= len(key_tokens) - 1):
+            if key_clean in q_lower or key_tokens.issubset(q_tokens) or (
+                len(key_tokens) >= 3 and len(key_tokens.intersection(q_tokens)) >= len(key_tokens) - 1
+            ):
                 return self._match_or_value(val, choices)
 
         # 3. Fallback for choices: match Yes/No or first positive option
@@ -487,7 +493,8 @@ class ProfileRepository:
                     if "30" in c.lower() or "month" in c.lower() or "immediate" in c.lower():
                         return {"answer": c, "is_known": True, "reason": "notice_period_choice"}
                 return {"answer": choices[0], "is_known": True, "reason": "notice_period_default"}
-            return {"answer": f"{days} days", "is_known": True, "reason": "notice_period_days"}
+            ans_str = days if ("(days)" in q_lower or "in days" in q_lower) else f"{days} days"
+            return {"answer": ans_str, "is_known": True, "reason": "notice_period_days"}
 
         # Expected CTC
         if "expect" in q_lower and any(w in q_lower for w in ["ctc", "salary", "compensation", "fixed", "package"]):
@@ -505,24 +512,23 @@ class ProfileRepository:
             ans = self._find_best_numeric_choice(ctc_val, choices) if choices else f"{ctc_val} LPA"
             return {"answer": ans, "is_known": True, "reason": "current_ctc"}
 
-        # Experience
-        if "total experience" in q_lower or "overall experience" in q_lower or "years of experience" in q_lower:
-            yoe = personal.get("years_of_experience", 3)
-            ans = self._find_best_numeric_choice(float(yoe), choices) if choices else str(yoe)
+        # Experience (with Years vs Months scale awareness)
+        if any(w in q_lower for w in ["total experience", "overall experience", "years of experience", "total relevant experience", "relevant experience", "python experience", "genai experience"]):
+            yoe = float(personal.get("relevant_experience_years", personal.get("years_of_experience", 3)))
+            if "month" in q_lower:
+                months = int(round(yoe * 12))
+                ans = self._find_best_numeric_choice(float(months), choices) if choices else str(months)
+                return {"answer": ans, "is_known": True, "reason": "experience_months"}
+            ans = self._find_best_numeric_choice(yoe, choices) if choices else str(int(yoe) if yoe.is_integer() else yoe)
             return {"answer": ans, "is_known": True, "reason": "total_experience"}
-
-        if any(w in q_lower for w in ["python experience", "genai experience", "relevant experience"]):
-            yoe = personal.get("relevant_experience_years", 3)
-            ans = self._find_best_numeric_choice(float(yoe), choices) if choices else str(yoe)
-            return {"answer": ans, "is_known": True, "reason": "relevant_experience"}
 
         # Interview Availability
         if any(w in q_lower for w in ["interview", "available to attend", "virtual interview"]):
             return {"answer": self._match_or_value("Yes", choices), "is_known": True, "reason": "interview_availability_yes"}
 
-        # Relocation
-        if any(w in q_lower for w in ["interview", "available to attend", "virtual interview"]):
-            return self._match_or_value("Yes", choices)
+        # Work Mode / Hybrid
+        if any(w in q_lower for w in ["hybrid", "open to hybrid", "work from office", "wfh"]):
+            return {"answer": self._match_or_value("Yes", choices), "is_known": True, "reason": "hybrid_work_yes"}
 
         if "relocate" in q_lower or "relocation" in q_lower or "willing to work in" in q_lower:
             # Check if location is in target locations (Pune, Dubai)
@@ -629,20 +635,23 @@ class ProfileRepository:
             and not any(neg in q_lower for neg in ["relative", "blood", "family", "relation", "first degree"])
         ):
             return {"answer": self._match_or_value(profile.get("education", {}).get("degree", "Bachelor of Engineering (B.E.) / B.Tech in Computer Science"), choices), "is_known": True, "reason": "degree"}
-        if "holding any offer" in q_lower or "other offers" in q_lower:
+        if any(w in q_lower for w in ["holding any offer", "hold any other offer", "hold any offer", "holding an offer", "other offers"]):
             return {"answer": self._match_or_value("Yes", choices), "is_known": True, "reason": "holding_offer"}
 
-        # Known QA Bank matching
+        # Known QA Bank matching (strict matching: avoid 1-word partial match on 2-word keys)
         for key, val in qa.items():
             key_clean = key.replace("_", " ")
             key_tokens = set(re.findall(r"\w+", key_clean))
-            if key_clean in q_lower or key_tokens.issubset(q_tokens) or (len(key_tokens) >= 2 and len(key_tokens.intersection(q_tokens)) >= len(key_tokens) - 1):
+            if key_clean in q_lower or key_tokens.issubset(q_tokens) or (
+                len(key_tokens) >= 3 and len(key_tokens.intersection(q_tokens)) >= len(key_tokens) - 1
+            ):
                 return {"answer": self._match_or_value(val, choices), "is_known": True, "reason": f"qa_bank:{key}"}
 
-        # Check if question asks about a skill candidate has
-        for s in skills:
-            if s in q_lower:
-                return {"answer": self._match_or_value("Yes", choices), "is_known": True, "reason": f"matched_skill:{s}"}
+        # Check if question asks about a skill candidate has (word-boundary only, and only if asking Yes/No or choice)
+        if choices:
+            for s in skills:
+                if re.search(rf"\b{re.escape(s)}\b", q_lower):
+                    return {"answer": self._match_or_value("Yes", choices), "is_known": True, "reason": f"matched_skill:{s}"}
 
         # If question is completely unknown to profile
         fallback_ans = self.get_answer(question, choices, is_dubai)

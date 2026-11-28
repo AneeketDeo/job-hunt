@@ -136,7 +136,17 @@ class ResolveQuestionRequest(BaseModel):
     job_id: str
     question: str
     answer: str
-    dry_run: bool = True
+    dry_run: bool = False
+    entry_id: Optional[str] = None
+    reapply: bool = True
+
+
+class ReviewAIAnswerRequest(BaseModel):
+    entry_id: str
+    action: str = "approve"  # approve | override | dismiss
+    override_answer: Optional[str] = None
+    dry_run: bool = False
+    reapply: bool = False
 
 
 class ApiSettingsRequest(BaseModel):
@@ -984,43 +994,75 @@ async def get_recent_logs(lines: int = 60):
 # =============================================================================
 # PENDING SCREENING QUESTIONS & HOURLY CRON ROUTES
 # =============================================================================
+def _attach_screenshot_url(item: Dict[str, Any]) -> Dict[str, Any]:
+    ps = item.get("proof_screenshot")
+    if ps:
+        fname = Path(ps).name
+        if (settings.SCREENSHOTS_DIR / fname).exists():
+            item["proof_screenshot_url"] = f"/screenshots/{fname}"
+        else:
+            item["proof_screenshot_url"] = f"/logs/{fname}"
+    return item
+
+
 @app.get("/api/naukri/pending-questions")
 async def get_pending_questions_api():
-    """Retrieve all unanswered screening questions requiring candidate input."""
+    """Retrieve flagged incapable questions requiring input AND AI-inferred answers marked for review."""
     mgr = PendingQuestionsManager()
-    pending = mgr.load_pending()
-    logger.info(f"API Route: GET /api/naukri/pending-questions | Returning {len(pending)} pending questions")
-    
-    formatted_questions = []
-    for q in pending.values():
-        item = dict(q)
-        ps = item.get("proof_screenshot")
-        if ps:
-            fname = Path(ps).name
-            if (settings.SCREENSHOTS_DIR / fname).exists():
-                item["proof_screenshot_url"] = f"/screenshots/{fname}"
-            else:
-                item["proof_screenshot_url"] = f"/logs/{fname}"
-        formatted_questions.append(item)
+    flagged = [_attach_screenshot_url(q) for q in mgr.get_flagged_questions()]
+    ai_reviews = [_attach_screenshot_url(r) for r in mgr.get_ai_review_questions()]
+    logger.info(
+        f"API Route: GET /api/naukri/pending-questions | Flagged: {len(flagged)} | AI Review: {len(ai_reviews)}"
+    )
 
     return {
-        "count": len(formatted_questions),
-        "questions": formatted_questions,
+        "count": len(flagged),
+        "pending_count": len(flagged),
+        "review_count": len(ai_reviews),
+        "questions": flagged,
+        "ai_reviews": ai_reviews,
     }
 
 
 @app.post("/api/naukri/resolve-question")
 async def resolve_question_api(req: ResolveQuestionRequest):
-    """Save candidate's answer to profile repository and immediately re-trigger auto-apply for that job."""
-    logger.info(f"API Route: POST /api/naukri/resolve-question | Job: {req.job_id} | Answer: '{req.answer}'")
+    """Save candidate's answer to profile repository and optionally re-trigger auto-apply to resubmit form."""
+    logger.info(f"API Route: POST /api/naukri/resolve-question | Job: {req.job_id} | Answer: '{req.answer}' | Reapply: {req.reapply}")
     mgr = PendingQuestionsManager()
     result = await mgr.resolve_and_reapply(
         job_id=req.job_id,
         question=req.question,
         answer=req.answer,
         dry_run=req.dry_run,
+        entry_id=req.entry_id,
+        reapply=req.reapply,
     )
     return result
+
+
+@app.post("/api/naukri/review-ai-answer")
+async def review_ai_answer_api(req: ReviewAIAnswerRequest):
+    """Approve, dismiss, or override an LLM-inferred answer marked for candidate review."""
+    logger.info(f"API Route: POST /api/naukri/review-ai-answer | Entry: {req.entry_id} | Action: {req.action}")
+    mgr = PendingQuestionsManager()
+    if req.action == "override" and req.reapply:
+        pending = mgr.load_pending()
+        entry = pending.get(req.entry_id, {})
+        final_ans = (req.override_answer or "").strip()
+        if entry and final_ans:
+            return await mgr.resolve_and_reapply(
+                job_id=entry.get("job_id", ""),
+                question=entry.get("question", ""),
+                answer=final_ans,
+                dry_run=req.dry_run,
+                entry_id=req.entry_id,
+                reapply=True,
+            )
+    return mgr.review_ai_answer(
+        entry_id=req.entry_id,
+        action=req.action,
+        override_answer=req.override_answer,
+    )
 
 
 @app.get("/api/cron/status")
