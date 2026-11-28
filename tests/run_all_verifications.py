@@ -23,6 +23,7 @@ SUITES = [
     ("Error Retry & Scrapers", PROJECT_ROOT / "tests" / "test_error_retry.py"),
     ("Portal SSO & UI Elements", PROJECT_ROOT / "tests" / "test_portal_sso_ui.py"),
     ("Hirist & Multi-Portal Filtering", PROJECT_ROOT / "tests" / "test_hirist_and_portal_filter.py"),
+    ("Path 3 & Screen Analysis Engine", PROJECT_ROOT / "tests" / "test_path3_screen_analyzer.py"),
 ]
 
 

@@ -106,17 +106,20 @@ class NaukriAutoApplyEngine:
                 "location": location,
             }
 
-            # 2. Check if this is an external redirect directly or via button
+            # 2. Check if this is an external redirect directly or via button (Path 3)
             is_external_button = await self._is_external_apply_button(page)
             if is_external_button:
                 logger.info("Detected External Apply (Path 3) trigger button on Naukri. Clicking to navigate...")
-                popup_page_task = asyncio.create_task(self._wait_for_popup(context, timeout=8))
                 external_btn = await self._locate_apply_button(page)
                 if external_btn:
-                    await external_btn.click()
-                    await asyncio.sleep(4)
-                popup_page = await popup_page_task
-                target_page = popup_page or page
+                    try:
+                        await external_btn.scroll_into_view_if_needed()
+                    except Exception:
+                        pass
+                    await external_btn.click(force=True)
+                    await asyncio.sleep(2.0)
+
+                target_page = await self._resolve_external_page(context, page, timeout=10.0)
                 return await self._execute_path_3_external(
                     context, target_page, is_dubai=is_dubai, dry_run=is_dry_run, timestamp=timestamp, job_info=job_info
                 )
@@ -128,33 +131,25 @@ class NaukriAutoApplyEngine:
 
             logger.info("Located Apply button. Initiating application...")
 
-            # Prepare to catch new popup window in case clicking redirects externally
-            popup_page_task = asyncio.create_task(self._wait_for_popup(context, timeout=6))
-
             try:
                 await apply_btn.scroll_into_view_if_needed()
             except Exception:
                 pass
             await apply_btn.click(force=True)
-            await asyncio.sleep(3.0)
+            await asyncio.sleep(2.0)
 
-            # 1. Check if a popup opened (Path 3 External ATS)
-            popup_page = await popup_page_task
-            if popup_page:
-                logger.info("Apply button opened external portal popup. Switching to Path 3.")
+            # Check for Naukri "Apply without updating" / "Skip & Apply" / "Keep resume updated" modal!
+            await self._handle_naukri_resume_update_prompt(page)
+
+            # 1. Check if clicking Apply opened external popup or navigated externally (Path 3)
+            target_page = await self._resolve_external_page(context, page, timeout=3.5)
+            if target_page != page or "naukri.com" not in page.url.lower():
+                logger.info(f"Apply button redirected externally to ({target_page.url}). Switching to Path 3.")
                 return await self._execute_path_3_external(
-                    context, popup_page, is_dubai=is_dubai, dry_run=is_dry_run, timestamp=timestamp, job_info=job_info
+                    context, target_page, is_dubai=is_dubai, dry_run=is_dry_run, timestamp=timestamp, job_info=job_info
                 )
 
-            # 2. Check if current page redirected to an external domain (Path 3)
-            current_url = page.url.lower()
-            if "naukri.com" not in current_url:
-                logger.info(f"Page navigated to external ATS ({current_url}). Switching to Path 3.")
-                return await self._execute_path_3_external(
-                    context, page, is_dubai=is_dubai, dry_run=is_dry_run, timestamp=timestamp, job_info=job_info
-                )
-
-            # 3. Check for 1-Click Easy Apply Success FIRST (Path 1)
+            # 2. Check for 1-Click Easy Apply Success FIRST (Path 1)
             is_success = await self._check_easy_apply_success(page)
             if is_success:
                 logger.info("Path 1 (1-Click Easy Apply) succeeded!")
@@ -164,7 +159,7 @@ class NaukriAutoApplyEngine:
                 result["proof_screenshot"] = None
                 return result
 
-            # 4. Check for In-App Questionnaire / Chatbot Modal (Path 2)
+            # 3. Check for In-App Questionnaire / Chatbot Modal (Path 2)
             has_questionnaire = await self._detect_in_app_questionnaire(page)
             if has_questionnaire:
                 logger.info("Detected In-App Questionnaire / Chatbot Modal. Executing Path 2...")
@@ -172,7 +167,25 @@ class NaukriAutoApplyEngine:
                     page, is_dubai=is_dubai, dry_run=is_dry_run, timestamp=timestamp, job_info=job_info
                 )
 
-            # 5. Safe dry-run verified or completed
+            # 4. Check for success again after brief settling delay
+            await asyncio.sleep(2.0)
+            if await self._check_easy_apply_success(page):
+                logger.info("Path 1 (1-Click Easy Apply) confirmed on secondary check!")
+                result["path"] = "path_1_easy_apply"
+                result["status"] = "applied"
+                result["message"] = "1-Click Easy Apply completed directly using your authenticated Naukri profile."
+                result["proof_screenshot"] = None
+                return result
+
+            # 5. Check if delayed external redirect occurred
+            target_page = await self._resolve_external_page(context, page, timeout=2.5)
+            if target_page != page or "naukri.com" not in target_page.url.lower():
+                logger.info(f"Delayed external redirect detected to ({target_page.url}). Engaging Path 3.")
+                return await self._execute_path_3_external(
+                    context, target_page, is_dubai=is_dubai, dry_run=is_dry_run, timestamp=timestamp, job_info=job_info
+                )
+
+            # 6. Safe dry-run verified or completed
             result["path"] = "path_1_easy_apply"
             result["status"] = "applied"
             result["message"] = "Apply button clicked and application recorded."
@@ -333,6 +346,33 @@ class NaukriAutoApplyEngine:
                     txt = (await el.inner_text()).strip().lower()
                     if "applied" in txt or "application sent" in txt:
                         return True
+            except Exception:
+                pass
+        return False
+
+    async def _handle_naukri_resume_update_prompt(self, page: Page) -> bool:
+        """Handle Naukri's 'Keep your resume updated' or 'Update profile' prompt when clicking Apply."""
+        prompts = [
+            "button:has-text('Apply without updating')",
+            "a:has-text('Apply without updating')",
+            "span:has-text('Apply without updating')",
+            "button:has-text('Skip & Apply')",
+            "button:has-text('Skip and Apply')",
+            "a:has-text('Skip & Apply')",
+            "a:has-text('Skip and Apply')",
+            "button:has-text('Continue to apply')",
+            "a:has-text('Continue to apply')",
+            "button:has-text('Skip')",
+            "button:has-text('Not now')",
+        ]
+        for sel in prompts:
+            try:
+                el = await page.query_selector(sel)
+                if el and await el.is_visible():
+                    logger.info(f"Naukri Path 1: Dismissing resume update prompt via '{sel}'...")
+                    await el.click(force=True)
+                    await asyncio.sleep(2)
+                    return True
             except Exception:
                 pass
         return False
@@ -597,9 +637,20 @@ class NaukriAutoApplyEngine:
         external_selectors = [
             "button:has-text('Apply on company site')",
             "a:has-text('Apply on company site')",
+            "button:has-text('Apply on company website')",
+            "a:has-text('Apply on company website')",
+            "button:has-text('Apply on employer site')",
+            "a:has-text('Apply on employer site')",
+            "button:has-text('Apply externally')",
+            "a:has-text('Apply externally')",
             "button:has-text('Apply on website')",
             "a:has-text('Apply on website')",
+            "button:has-text('Company site')",
+            "a:has-text('Company site')",
             "a[href*='company-site']",
+            "a#company-site-button",
+            "button#company-site-button",
+            "[data-action*='external' i]",
         ]
         for sel in external_selectors:
             try:
@@ -617,6 +668,71 @@ class NaukriAutoApplyEngine:
         except Exception:
             return None
 
+    async def _resolve_external_page(self, context: BrowserContext, main_page: Page, timeout: float = 10.0) -> Page:
+        """Follow and resolve the external target page whether opened in popup, new tab, or redirect."""
+        logger.info("Resolving external target portal page (handling popups, redirects, and confirmation dialogs)...")
+        start_time = asyncio.get_event_loop().time()
+
+        while (asyncio.get_event_loop().time() - start_time) < timeout:
+            # 1. Check for intermediate Naukri redirect confirmation dialogs on main_page
+            try:
+                redirect_buttons = [
+                    "button:has-text('Proceed to company website')",
+                    "button:has-text('Continue to company website')",
+                    "button:has-text('Continue to company site')",
+                    "button:has-text('Proceed')",
+                    "button:has-text('Continue')",
+                    "a:has-text('Proceed')",
+                    "a:has-text('Continue')",
+                    "button:has-text('Go to company site')",
+                    "button:has-text('Go to website')",
+                    "button:has-text('Apply on company site')",
+                    "a:has-text('Apply on company site')",
+                    "div[class*='redirect'] button",
+                    "div[class*='redirect'] a",
+                ]
+                for sel in redirect_buttons:
+                    btn = await main_page.query_selector(sel)
+                    if btn and await btn.is_visible():
+                        logger.info(f"Naukri Path 3: Clicking intermediate redirection button '{sel}'...")
+                        await btn.click(force=True)
+                        await asyncio.sleep(2)
+                        break
+            except Exception:
+                pass
+
+            # 2. Check all open pages in context
+            for p in context.pages:
+                try:
+                    p_url = p.url.lower()
+                    if p != main_page and "naukri.com" not in p_url and p_url != "about:blank" and len(p_url) > 10:
+                        logger.info(f"Naukri Path 3: Detected active external popup/tab: {p.url}")
+                        await p.bring_to_front()
+                        return p
+                except Exception:
+                    pass
+
+            # 3. Check if main_page itself navigated to an external domain
+            try:
+                main_url = main_page.url.lower()
+                if "naukri.com" not in main_url and main_url != "about:blank" and len(main_url) > 10:
+                    logger.info(f"Naukri Path 3: Main page successfully navigated to external ATS: {main_page.url}")
+                    return main_page
+            except Exception:
+                pass
+
+            await asyncio.sleep(0.5)
+
+        # Fallback to any external page if one exists
+        for p in context.pages:
+            try:
+                if "naukri.com" not in p.url.lower() and p.url != "about:blank":
+                    return p
+            except Exception:
+                pass
+
+        return main_page
+
     async def _execute_path_3_external(
         self,
         context: BrowserContext,
@@ -626,10 +742,17 @@ class NaukriAutoApplyEngine:
         timestamp: str,
         job_info: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Execute Path 3: External site redirection, auto-login/register, and ATS form autofill."""
+        """Execute Path 3: External site redirection, screen analysis, and ATS form autofill."""
         logger.info("Executing Path 3: External Company Site / ATS Portal Redirection...")
+
+        # If page is still naukri.com, attempt one more resolve in case redirect was in flight
+        if "naukri.com" in page.url.lower():
+            resolved = await self._resolve_external_page(context, page, timeout=4.0)
+            if resolved != page:
+                page = resolved
+
         await page.wait_for_load_state("domcontentloaded")
-        await asyncio.sleep(4)
+        await asyncio.sleep(3)
 
         external_url = page.url
         logger.info(f"Target External Portal URL: {external_url}")
@@ -638,18 +761,20 @@ class NaukriAutoApplyEngine:
         login_email = credentials.get("standard_email") or os.getenv("STANDARD_PORTAL_EMAIL", "candidate@example.com")
         login_password = credentials.get("standard_password") or os.getenv("STANDARD_PORTAL_PASSWORD", "")
 
-        # 1. Attempt Auto-Login or Registration on External Site
-        auth_action_taken = await self._handle_external_auth(page, login_email, login_password)
-        logger.info(f"External Portal Auth Result: {auth_action_taken}")
-
-        # 2. Upload Tailored PDF Resume
-        pdf_path = ProfileRepository.get_persistent_resume_path() or self.profile_repo.get_resume_path()
-        logger.info(f"Using Candidate Resume: {pdf_path.name}")
-
-        # 3. Handle External ATS: Workday or Adaptive External Apply Engine
+        # 1. Attempt Auto-Login or Registration only if portal requires account auth
+        auth_action_taken = "no_login_required"
         lower_url = external_url.lower()
         is_workday = "myworkdayjobs.com" in lower_url or "workday" in lower_url or bool(await page.query_selector("[data-automation-id]"))
 
+        if is_workday:
+            auth_action_taken = await self._handle_external_auth(page, login_email, login_password)
+            logger.info(f"External Portal Auth Result: {auth_action_taken}")
+
+        # 2. Upload Candidate Persistent Resume
+        pdf_path = ProfileRepository.get_persistent_resume_path() or self.profile_repo.get_resume_path()
+        logger.info(f"Using Candidate Persistent Resume: {pdf_path.name}")
+
+        # 3. Handle External ATS: Workday or Adaptive External Apply Engine
         fill_rep = {}
         if is_workday:
             logger.info("Engaging Workday Engine for external portal...")
@@ -661,7 +786,7 @@ class NaukriAutoApplyEngine:
             status = "applied"
             message = f"Autofilled Workday portal using standard profile credentials ({login_email})."
         else:
-            logger.info(f"Engaging Adaptive External Apply Engine on: {external_url[:60]}...")
+            logger.info(f"Engaging Adaptive External Apply Engine on: {external_url[:70]}...")
             adaptive_engine = AdaptiveExternalApplyEngine(page, self.profile)
             fill_rep = await adaptive_engine.apply_adaptively(
                 pdf_path=pdf_path,
@@ -688,7 +813,7 @@ class NaukriAutoApplyEngine:
                         proof_screenshot=None,
                     )
 
-        # 4. ALWAYS capture screenshot for Path 3 (user needs to manually verify submission)
+        # 4. ALWAYS capture screenshot for Path 3
         proof = fill_rep.get("proof_screenshot")
         settings.SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
         proof_file = settings.SCREENSHOTS_DIR / f"naukri_path3_verification_{timestamp}.png"
@@ -698,6 +823,7 @@ class NaukriAutoApplyEngine:
             logger.info(f"[PATH3] Verification screenshot saved: {proof_file.name}")
         except Exception as e:
             logger.warning(f"[PATH3] Screenshot capture failed: {e}")
+
         # Log extra warning if form had errors
         has_errors = bool(fill_rep.get("errors")) or status in ("error", "failed")
         if has_errors:
@@ -705,7 +831,7 @@ class NaukriAutoApplyEngine:
             if fill_rep.get("status") == "failed":
                 status = "failed"
 
-        # 5. Workday Final Submit handling if Workday
+        # 5. Workday Final Submit handling if Workday in Live Mode
         if is_workday and not dry_run:
             submit_btn = await page.query_selector(
                 "[data-automation-id='bottom-navigation-submit-button'], button:has-text('Submit Application')"
@@ -728,29 +854,29 @@ class NaukriAutoApplyEngine:
         }
 
     async def _handle_external_auth(self, page: Page, email: str, password: str) -> str:
-        """Detect and perform external account login or registration."""
+        """Detect and perform external account login or registration when required by ATS."""
         try:
-            # Check for standard sign in triggers
+            # Check for explicit sign in triggers (e.g. Workday)
             sign_in_link = await page.query_selector(
-                "a:has-text('Sign In'), button:has-text('Sign In'), a:has-text('Log In'), "
-                "button:has-text('Log In'), [data-automation-id='signInLink']"
+                "[data-automation-id='signInLink'], a:has-text('Sign In to Apply'), button:has-text('Sign In to Apply'), "
+                "[data-automation-id='createAccountLink']"
             )
             if sign_in_link and await sign_in_link.is_visible():
-                logger.info("Found Sign In trigger on external site. Clicking...")
+                logger.info("Found ATS Sign In trigger on external site. Clicking...")
                 await sign_in_link.click()
                 await asyncio.sleep(2)
 
             # Check for Email & Password input fields
             email_input = await page.query_selector(
-                "input[type='email'], input[name*='email'], input[id*='email'], "
-                "input[data-automation-id='email'], input[placeholder*='Email']"
+                "input[data-automation-id='email'], input[data-automation-id='username'], "
+                "input[type='email']:visible, input[name*='email']:visible, input[placeholder*='Email']:visible"
             )
             pass_input = await page.query_selector(
-                "input[type='password'], input[name*='password'], input[id*='password'], "
-                "input[data-automation-id='password'], input[placeholder*='Password']"
+                "input[data-automation-id='password'], input[type='password']:visible, "
+                "input[name*='password']:visible, input[placeholder*='Password']:visible"
             )
 
-            if email_input and pass_input and await email_input.is_visible():
+            if email_input and pass_input and await email_input.is_visible() and await pass_input.is_visible():
                 logger.info(f"Injecting standard candidate credentials ({email})...")
                 await email_input.fill(email)
                 await pass_input.fill(password)
@@ -758,21 +884,24 @@ class NaukriAutoApplyEngine:
 
                 # Check for confirm password field (Registration case)
                 confirm_pass = await page.query_selector(
-                    "input[name*='confirm'], input[id*='confirm'], input[placeholder*='Confirm Password']"
+                    "input[name*='confirm'], input[id*='confirm'], input[placeholder*='Confirm Password'], [data-automation-id*='confirm' i]"
                 )
                 if confirm_pass and await confirm_pass.is_visible():
                     logger.info("Registration detected: filling confirm password...")
                     await confirm_pass.fill(password)
 
                 # Check consent checkbox
-                checkbox = await page.query_selector("input[type='checkbox']")
+                checkbox = await page.query_selector("input[type='checkbox']:visible")
                 if checkbox and not await checkbox.is_checked():
-                    await checkbox.check()
+                    try:
+                        await checkbox.check()
+                    except Exception:
+                        pass
 
                 # Click Submit / Sign In
                 submit_auth = await page.query_selector(
-                    "button[type='submit'], button:has-text('Sign In'), button:has-text('Log In'), "
-                    "button:has-text('Create Account'), [data-automation-id='signInSubmitButton']"
+                    "[data-automation-id='signInSubmitButton'], [data-automation-id='createAccountSubmitButton'], "
+                    "button[type='submit']:visible, button:has-text('Sign In'):visible, button:has-text('Log In'):visible"
                 )
                 if submit_auth and await submit_auth.is_visible():
                     await submit_auth.click()

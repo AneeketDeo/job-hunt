@@ -318,6 +318,85 @@ class ProfileRepository:
             ans = "Yes"
             return self._match_or_value(ans, choices)
 
+        # Country / Nationality / Citizenship
+        if "country" in q_lower or "nationality" in q_lower or "citizenship" in q_lower:
+            ans = personal.get("citizenship" if ("citizenship" in q_lower or "nationality" in q_lower) else "country", "India")
+            return self._match_or_value(ans, choices)
+
+        # State / Province
+        if "state" in q_lower or "province" in q_lower:
+            return self._match_or_value("Maharashtra", choices)
+
+        # Postal / Zip / PIN Code
+        if any(w in q_lower for w in ["postal", "zip", "pin code", "pincode", "zipcode"]):
+            return str(personal.get("pin_code", "411057"))
+
+        # Address / Street
+        if "street" in q_lower or "address" in q_lower:
+            return str(personal.get("address", "Pune, Maharashtra, India"))
+
+        # Relatives / Family / Blood Relation / Conflicts
+        if any(w in q_lower for w in ["relative", "blood relation", "family member", "related to", "first degree"]):
+            ans = "No"
+            return self._match_or_value(ans, choices)
+
+        # Criminal Record / Disciplinary / Convictions
+        if any(w in q_lower for w in ["criminal", "felony", "convict", "disciplinary", "misdemeanor"]):
+            ans = "No"
+            return self._match_or_value(ans, choices)
+
+        # Former Employee / Previously Worked
+        if any(w in q_lower for w in ["previously worked", "former employee", "ever worked", "previously employed"]):
+            ans = "No"
+            return self._match_or_value(ans, choices)
+
+        # Conflict of Interest
+        if "conflict of interest" in q_lower:
+            ans = "No"
+            return self._match_or_value(ans, choices)
+
+        # Work Authorization & Visa Sponsorship
+        if any(w in q_lower for w in ["authorized to work", "legally authorized", "eligible to work", "right to work"]):
+            ans = "Yes"
+            return self._match_or_value(ans, choices)
+
+        if "sponsorship" in q_lower or "require visa" in q_lower or "visa sponsorship" in q_lower:
+            ans = "Yes" if is_dubai else "No"
+            return self._match_or_value(ans, choices)
+
+        # Current Employer & Role
+        if any(w in q_lower for w in ["current company", "current employer", "present employer", "present company"]):
+            return profile.get("experience", {}).get("current_company", "Enterprise AI Solutions")
+
+        if any(w in q_lower for w in ["current designation", "current title", "current role", "job title"]):
+            return profile.get("experience", {}).get("current_designation", "GenAI Systems Engineer")
+
+        # University / Education / Graduation
+        if any(w in q_lower for w in ["university", "college", "institute", "school"]):
+            return profile.get("education", {}).get("university", "Savitribai Phule Pune University")
+
+        if any(w in q_lower for w in ["graduation year", "year of graduation", "year of passing", "completion year"]):
+            return str(profile.get("education", {}).get("graduation_year", 2021))
+
+        # Disability & Veteran Disclosures
+        if "disability" in q_lower or "handicap" in q_lower:
+            ans = "No"
+            if choices:
+                for c in choices:
+                    if any(x in c.lower() for x in ["no", "do not have", "decline", "prefer not"]):
+                        ans = c
+                        break
+            return self._match_or_value(ans, choices)
+
+        if "veteran" in q_lower:
+            ans = "No"
+            if choices:
+                for c in choices:
+                    if any(x in c.lower() for x in ["not a", "no", "decline", "prefer not"]):
+                        ans = c
+                        break
+            return self._match_or_value(ans, choices)
+
         if "linkedin" in q_lower:
             return urls.get("linkedin", "")
 
@@ -337,8 +416,12 @@ class ProfileRepository:
         if "current location" in q_lower or "current city" in q_lower:
             return self._match_or_value(personal.get("current_location", "Pune, India"), choices)
 
-        if "highest qualification" in q_lower or "degree" in q_lower or "education" in q_lower:
-            edu = profile.get("education", {}).get("degree", "B.E. / B.Tech")
+        # Qualification / Degree (ensure not matching "first degree relative")
+        if (
+            any(w in q_lower for w in ["highest qualification", "degree", "education"])
+            and not any(neg in q_lower for neg in ["relative", "blood", "family", "relation", "first degree"])
+        ):
+            edu = profile.get("education", {}).get("degree", "Bachelor of Engineering (B.E.) / B.Tech in Computer Science")
             return self._match_or_value(edu, choices)
 
         # 2. Check QA Bank Keys (with token overlap matching)
@@ -356,12 +439,14 @@ class ProfileRepository:
                     return c
             return choices[0]
 
-        # 4. Open-ended question fallback
-        return (
-            "Over 3 years of hands-on experience building production autonomous agent workflows "
-            "(LangGraph, AutoGen, CrewAI) and hybrid retrieval RAG systems in Python. "
-            "Proven track record cutting legal review latency by 60% and automating 70% of IT incidents."
-        )
+        # 4. Open-ended question fallback (only for questions that actually ask for summary/pitch/cover letter)
+        if any(w in q_lower for w in ["summary", "pitch", "cover letter", "about yourself", "why hire", "tell us", "profile", "overview", "describe your experience", "background"]):
+            return (
+                "Over 3 years of hands-on experience building production autonomous agent workflows "
+                "(LangGraph, AutoGen, CrewAI) and hybrid retrieval RAG systems in Python. "
+                "Proven track record cutting legal review latency by 60% and automating 70% of IT incidents."
+            )
+        return ""
 
     def get_answer_details(
         self,
@@ -455,13 +540,95 @@ class ProfileRepository:
         if "portfolio" in q_lower or "website" in q_lower:
             return {"answer": urls.get("portfolio", ""), "is_known": True, "reason": "portfolio_url"}
 
+        # Country / Nationality / Citizenship
+        if "country" in q_lower or "nationality" in q_lower or "citizenship" in q_lower:
+            ans = personal.get("citizenship" if ("citizenship" in q_lower or "nationality" in q_lower) else "country", "India")
+            return {"answer": self._match_or_value(ans, choices), "is_known": True, "reason": "country_citizenship"}
+
+        # State / Province
+        if "state" in q_lower or "province" in q_lower:
+            return {"answer": self._match_or_value("Maharashtra", choices), "is_known": True, "reason": "state"}
+
+        # Postal / Zip / PIN Code
+        if any(w in q_lower for w in ["postal", "zip", "pin code", "pincode", "zipcode"]):
+            return {"answer": str(personal.get("pin_code", "411057")), "is_known": True, "reason": "pin_code"}
+
+        # Address / Street
+        if "street" in q_lower or "address" in q_lower:
+            return {"answer": str(personal.get("address", "Pune, Maharashtra, India")), "is_known": True, "reason": "address"}
+
+        # Relatives / Family / Blood Relation / Conflicts
+        if any(w in q_lower for w in ["relative", "blood relation", "family member", "related to", "first degree"]):
+            ans = "No"
+            return {"answer": self._match_or_value(ans, choices), "is_known": True, "reason": "no_relatives"}
+
+        # Criminal Record / Disciplinary / Convictions
+        if any(w in q_lower for w in ["criminal", "felony", "convict", "disciplinary", "misdemeanor"]):
+            ans = "No"
+            return {"answer": self._match_or_value(ans, choices), "is_known": True, "reason": "no_criminal_record"}
+
+        # Former Employee / Previously Worked
+        if any(w in q_lower for w in ["previously worked", "former employee", "ever worked", "previously employed"]):
+            ans = "No"
+            return {"answer": self._match_or_value(ans, choices), "is_known": True, "reason": "not_former_employee"}
+
+        # Conflict of Interest
+        if "conflict of interest" in q_lower:
+            ans = "No"
+            return {"answer": self._match_or_value(ans, choices), "is_known": True, "reason": "no_conflict_of_interest"}
+
+        # Work Authorization & Visa Sponsorship
+        if any(w in q_lower for w in ["authorized to work", "legally authorized", "eligible to work", "right to work"]):
+            ans = "Yes"
+            return {"answer": self._match_or_value(ans, choices), "is_known": True, "reason": "work_authorized"}
+
+        if "sponsorship" in q_lower or "require visa" in q_lower or "visa sponsorship" in q_lower:
+            ans = "Yes" if is_dubai else "No"
+            return {"answer": self._match_or_value(ans, choices), "is_known": True, "reason": "visa_sponsorship"}
+
+        # Current Employer & Role
+        if any(w in q_lower for w in ["current company", "current employer", "present employer", "present company"]):
+            return {"answer": profile.get("experience", {}).get("current_company", "Enterprise AI Solutions"), "is_known": True, "reason": "current_company"}
+
+        if any(w in q_lower for w in ["current designation", "current title", "current role", "job title"]):
+            return {"answer": profile.get("experience", {}).get("current_designation", "GenAI Systems Engineer"), "is_known": True, "reason": "current_designation"}
+
+        # University / Education / Graduation
+        if any(w in q_lower for w in ["university", "college", "institute", "school"]):
+            return {"answer": profile.get("education", {}).get("university", "Savitribai Phule Pune University"), "is_known": True, "reason": "university"}
+
+        if any(w in q_lower for w in ["graduation year", "year of graduation", "year of passing", "completion year"]):
+            return {"answer": str(profile.get("education", {}).get("graduation_year", 2021)), "is_known": True, "reason": "graduation_year"}
+
+        # Disability & Veteran Disclosures
+        if "disability" in q_lower or "handicap" in q_lower:
+            ans = "No"
+            if choices:
+                for c in choices:
+                    if any(x in c.lower() for x in ["no", "do not have", "decline", "prefer not"]):
+                        ans = c
+                        break
+            return {"answer": self._match_or_value(ans, choices), "is_known": True, "reason": "disability_status"}
+
+        if "veteran" in q_lower:
+            ans = "No"
+            if choices:
+                for c in choices:
+                    if any(x in c.lower() for x in ["not a", "no", "decline", "prefer not"]):
+                        ans = c
+                        break
+            return {"answer": self._match_or_value(ans, choices), "is_known": True, "reason": "veteran_status"}
+
         # Standard Demographics
         if "gender" in q_lower:
             return {"answer": self._match_or_value(personal.get("gender", "Male"), choices), "is_known": True, "reason": "gender"}
         if "current location" in q_lower or "current city" in q_lower:
             return {"answer": self._match_or_value(personal.get("current_location", "Pune, India"), choices), "is_known": True, "reason": "current_location"}
-        if "highest qualification" in q_lower or "degree" in q_lower or "education" in q_lower:
-            return {"answer": self._match_or_value(profile.get("education", {}).get("degree", "B.E. / B.Tech"), choices), "is_known": True, "reason": "degree"}
+        if (
+            any(w in q_lower for w in ["highest qualification", "degree", "education"])
+            and not any(neg in q_lower for neg in ["relative", "blood", "family", "relation", "first degree"])
+        ):
+            return {"answer": self._match_or_value(profile.get("education", {}).get("degree", "Bachelor of Engineering (B.E.) / B.Tech in Computer Science"), choices), "is_known": True, "reason": "degree"}
         if "holding any offer" in q_lower or "other offers" in q_lower:
             return {"answer": self._match_or_value("Yes", choices), "is_known": True, "reason": "holding_offer"}
 
