@@ -67,10 +67,10 @@ class NaukriAutoApplyEngine:
         try:
             logger.info("Navigating to Naukri job listing...")
             await page.goto(job_url, wait_until="domcontentloaded", timeout=45000)
-            await asyncio.sleep(3)
 
             # Support direct external ATS URL resubmissions from Action Center
             if "naukri.com" not in page.url.lower():
+                await asyncio.sleep(2)
                 logger.info(f"Direct external ATS URL detected ({page.url}). Engaging Path 3 directly...")
                 return await self._execute_path_3_external(
                     context,
@@ -86,6 +86,9 @@ class NaukriAutoApplyEngine:
                         "location": location,
                     },
                 )
+
+            # Wait for Naukri React SPA hydration (avoids snapping while loading spinner is still active)
+            await self._wait_for_naukri_jd_hydration(page)
 
             # Extract company name and check candidate's exclusion blacklist
             comp_name = ""
@@ -177,13 +180,13 @@ class NaukriAutoApplyEngine:
                 )
 
             # 2. Check for 1-Click Easy Apply Success FIRST (Path 1)
-            is_success = await self._check_easy_apply_success(page)
-            if is_success:
+            if await self._check_easy_apply_success(page):
                 logger.info("Path 1 (1-Click Easy Apply) succeeded!")
+                proof_p1 = await self._capture_naukri_screenshot(page, f"naukri_path1_verified_{timestamp}")
                 result["path"] = "path_1_easy_apply"
                 result["status"] = "applied"
                 result["message"] = "1-Click Easy Apply completed directly using your authenticated Naukri profile."
-                result["proof_screenshot"] = None
+                result["proof_screenshot"] = proof_p1
                 return result
 
             # 3. Check for In-App Questionnaire / Chatbot Modal (Path 2)
@@ -196,12 +199,13 @@ class NaukriAutoApplyEngine:
 
             # 4. Check for success again after brief settling delay
             await asyncio.sleep(2.0)
-            if await self._check_easy_apply_success(page):
+            if await self._check_easy_apply_success(page) or await self._check_already_applied(page):
                 logger.info("Path 1 (1-Click Easy Apply) confirmed on secondary check!")
+                proof_p1 = await self._capture_naukri_screenshot(page, f"naukri_path1_verified_{timestamp}")
                 result["path"] = "path_1_easy_apply"
                 result["status"] = "applied"
                 result["message"] = "1-Click Easy Apply completed directly using your authenticated Naukri profile."
-                result["proof_screenshot"] = None
+                result["proof_screenshot"] = proof_p1
                 return result
 
             # 5. Check if delayed external redirect occurred
@@ -212,11 +216,20 @@ class NaukriAutoApplyEngine:
                     context, target_page, is_dubai=is_dubai, dry_run=is_dry_run, timestamp=timestamp, job_info=job_info
                 )
 
-            # 6. Safe dry-run verified or completed
+            # 6. Do NOT falsely report 'applied' in Live Mode without confirmation!
+            proof_unconf = await self._capture_naukri_screenshot(page, f"naukri_apply_unconfirmed_{timestamp}")
+            if is_dry_run:
+                result["path"] = "path_1_easy_apply"
+                result["status"] = "applied"
+                result["message"] = "Apply button clicked and verified in safe dry-run mode."
+                result["proof_screenshot"] = proof_unconf
+                return result
+
+            logger.warning("Clicked Apply button on Naukri, but no Applied confirmation, questionnaire, or external redirect occurred.")
             result["path"] = "path_1_easy_apply"
-            result["status"] = "applied"
-            result["message"] = "Apply button clicked and application recorded."
-            result["proof_screenshot"] = None
+            result["status"] = "failed"
+            result["message"] = "Clicked Apply, but Naukri did not show an Applied confirmation (session, captcha, or modal may have blocked submission)."
+            result["proof_screenshot"] = proof_unconf
             return result
 
         except Exception as e:
@@ -310,41 +323,96 @@ class NaukriAutoApplyEngine:
             await factory.close()
 
     # =========================================================================
-    # PATH 1 HELPERS
+    # PATH 1 HELPERS & SPA HYDRATION WAIT
     # =========================================================================
+    async def _wait_for_naukri_jd_hydration(self, page: Page, timeout_ms: int = 15000) -> bool:
+        """Wait for Naukri React SPA to hydrate past its loading spinner before scanning DOM."""
+        hydration_selectors = (
+            "button#apply-button, button.apply-button, button[class*='apply-button'], "
+            "#company-site-button, button:has-text('Apply on company site'), "
+            "button:has-text('Already Applied'), .already-applied, .applied-tag, "
+            "h1.jd-header-title, [class*='jd-header-title'], div:has-text('no longer active')"
+        )
+        if "naukri.com" not in page.url.lower():
+            await asyncio.sleep(2.0)
+            return True
+
+        try:
+            await page.wait_for_selector(hydration_selectors, timeout=timeout_ms)
+            await asyncio.sleep(1.5)  # Allow React event handlers to bind cleanly
+            return True
+        except Exception:
+            logger.warning("Naukri SPA still loading past initial timeout. Reloading job page once...")
+            try:
+                await page.reload(wait_until="domcontentloaded", timeout=30000)
+                await page.wait_for_selector(hydration_selectors, timeout=10000)
+                await asyncio.sleep(1.5)
+                return True
+            except Exception as e:
+                logger.warning(f"Naukri JD hydration timed out after reload: {e}")
+                return False
+
+    async def _capture_naukri_screenshot(self, page: Page, prefix: str) -> Optional[str]:
+        """Capture clean verification or diagnostic screenshot in SCREENSHOTS_DIR."""
+        try:
+            settings.SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+            out_file = settings.SCREENSHOTS_DIR / f"{prefix}.png"
+            await page.screenshot(path=str(out_file), full_page=True)
+            return str(out_file)
+        except Exception as e:
+            logger.debug(f"Screenshot capture notice ({prefix}): {e}")
+            return None
+
     async def _check_already_applied(self, page: Page) -> bool:
         """Check if listing shows an 'Already Applied' badge or button."""
         selectors = [
+            "button#apply-button:has-text('Applied')",
             "button:has-text('Already Applied')",
             "span:has-text('Already Applied')",
             ".already-applied",
             "div:has-text('You have already applied')",
             ".applied-tag",
+            "#already-applied",
         ]
         for sel in selectors:
             try:
                 el = await page.query_selector(sel)
                 if el and await el.is_visible():
-                    return True
+                    txt = (await el.inner_text() or "").strip()
+                    if len(txt) < 120:
+                        return True
             except Exception:
                 pass
         return False
 
     async def _locate_apply_button(self, page: Page):
-        """Find the prominent apply button on the Naukri job listing."""
+        """Find the prominent apply button on the Naukri job listing (excluding navbar/footer links)."""
         selectors = [
             "button#apply-button",
+            "#apply-button",
+            "button#company-site-button",
             "button.apply-button",
-            "button:has-text('Apply')",
+            "button[class*='apply-button']",
             "a#apply-button",
             "a.apply-button",
-            "a:has-text('Apply')",
+            "a[class*='apply-button']",
             "[data-automation-id='apply-button']",
+            "button:has-text('Apply on company site')",
+            "a:has-text('Apply on company site')",
+            "button:has-text('Apply')",
+            "a:has-text('Apply')",
         ]
         for sel in selectors:
             try:
                 btn = await page.query_selector(sel)
                 if btn and await btn.is_visible():
+                    txt = (await btn.inner_text() or "").strip().lower()
+                    if "already applied" in txt or txt == "applied":
+                        continue
+                    # Ensure we aren't clicking an element inside top nav/footer
+                    in_chrome = await btn.evaluate("node => !!node.closest('header, nav, footer')")
+                    if in_chrome:
+                        continue
                     return btn
             except Exception:
                 pass
@@ -353,25 +421,27 @@ class NaukriAutoApplyEngine:
     async def _check_easy_apply_success(self, page: Page) -> bool:
         """Check if application success message, banner, or toast appeared."""
         success_selectors = [
-            ":has-text('Applied to')",
-            "div:has-text('Applied to')",
-            "span:has-text('Applied to')",
+            "button#apply-button:has-text('Applied')",
+            "button#apply-button[disabled]",
             ".apply-message",
             ".success-message",
+            ".applied-msg",
+            ".apply-success-container",
+            ".already-applied",
+            "span:has-text('Applied to')",
+            "div.apply-message:has-text('Applied')",
             "div:has-text('Application sent')",
             "div:has-text('Successfully applied')",
             "div:has-text('Applied successfully')",
+            "button:has-text('Already Applied')",
             "button:has-text('Applied')",
-            ".already-applied",
-            ".applied-msg",
-            ".apply-success-container",
         ]
         for sel in success_selectors:
             try:
                 el = await page.query_selector(sel)
                 if el and await el.is_visible():
-                    txt = (await el.inner_text()).strip().lower()
-                    if "applied" in txt or "application sent" in txt:
+                    txt = (await el.inner_text() or "").strip().lower()
+                    if len(txt) < 150 and ("applied" in txt or "application sent" in txt):
                         return True
             except Exception:
                 pass
@@ -630,12 +700,18 @@ class NaukriAutoApplyEngine:
                 await page.keyboard.press("Enter")
                 await asyncio.sleep(1)
 
+        proof_p2 = await self._capture_naukri_screenshot(page, f"naukri_path2_verified_{timestamp}")
+        confirmed = dry_run or await self._check_easy_apply_success(page) or await self._check_already_applied(page)
         return {
             "path": "path_2_in_app_questionnaire",
-            "status": "applied",
-            "message": f"Successfully completed {len(answered_questions)} screening questions using Profile Repository.",
+            "status": "applied" if confirmed else "failed",
+            "message": (
+                f"Successfully completed {len(answered_questions)} screening questions and confirmed application."
+                if confirmed
+                else f"Answered {len(answered_questions)} screening questions, but Naukri did not display confirmation."
+            ),
             "questions_answered": answered_questions,
-            "proof_screenshot": None,
+            "proof_screenshot": proof_p2,
             "dry_run": dry_run,
         }
 

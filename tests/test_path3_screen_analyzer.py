@@ -310,11 +310,19 @@ def test_naukri_and_ats_methods():
     assert hasattr(AdaptiveExternalApplyEngine, "_scan_screen_validation_errors")
     assert hasattr(NaukriAutoApplyEngine, "_resolve_external_page")
     assert hasattr(NaukriAutoApplyEngine, "_handle_naukri_resume_update_prompt")
+    assert hasattr(NaukriAutoApplyEngine, "_wait_for_naukri_jd_hydration")
+
+    src_apply = inspect.getsource(NaukriAutoApplyEngine.apply_to_job)
+    assert "Apply button clicked and application recorded." not in src_apply, "Must never blindly mark applied in live mode without confirmation!"
+    assert "_wait_for_naukri_jd_hydration" in src_apply
+
+    src_locate = inspect.getsource(NaukriAutoApplyEngine._locate_apply_button)
+    assert "closest('header, nav, footer')" in src_locate
 
     html = (PROJECT_ROOT / "src" / "api" / "templates" / "index.html").read_text(encoding="utf-8")
     assert "ai-review-questions-list" in html
     assert "handleAiReviewAction" in html
-    print("  ✅ All engine contracts & Dashboard AI review UI hooks verified")
+    print("  ✅ All engine contracts, SPA hydration & unconfirmed-apply guard verified")
 
 
 if __name__ == "__main__":

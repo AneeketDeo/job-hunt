@@ -906,12 +906,16 @@ async def _execute_retry_failed_jobs(dry_run: bool) -> Dict[str, Any]:
                 )
 
             res_status = res.get("status", "applied")
-            if res_status in ["failed", "error"]:
+            if res_status in ["failed", "error", "needs_user_answer"]:
                 final_status = "failed"
-                err_msg = res.get("message") or "Application failed"
+                err_msg = res.get("message") or "Application incomplete or failed"
             else:
                 final_status = "applied"
                 err_msg = None
+
+            new_proof = res.get("proof_screenshot")
+            if final_status == "failed" and not new_proof:
+                new_proof = job.get("proof_screenshot")
 
             ledger[job_id] = {
                 **job,
@@ -921,7 +925,7 @@ async def _execute_retry_failed_jobs(dry_run: bool) -> Dict[str, Any]:
                 "retry_count": new_count,
                 "error_message": err_msg,
                 "dry_run": dry_run,
-                "proof_screenshot": res.get("proof_screenshot") or job.get("proof_screenshot"),
+                "proof_screenshot": new_proof,
                 "message": res.get("message") or f"Retried via {portal}.",
             }
             scraper.save_applied_ledger(ledger)

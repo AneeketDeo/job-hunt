@@ -269,6 +269,9 @@ class NaukriJobScraper:
                 )
 
                 res_status = app_res.get("status", "applied")
+                if app_res.get("path") == "excluded_company":
+                    logger.info(f"[EXCLUDED] Not recording excluded company '{job['company']}' as applied.")
+                    continue
                 if res_status in ["failed", "error", "needs_user_answer"]:
                     status = "failed"
                     new_retry_count = prev_retry_count + 1
