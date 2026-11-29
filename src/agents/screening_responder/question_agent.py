@@ -82,7 +82,10 @@ class ScreeningQuestionAgent:
                 "active_target_region": "Dubai, UAE" if is_dubai else "Pune, India",
                 "work_mode_preference": "Open to Hybrid (e.g., 2-3 days office / 2-3 days WFH), Onsite in Pune or Dubai, and Remote",
                 "relocation_readiness": "Immediately ready to relocate to Dubai, UAE upon offer; already based in Pune, India",
-                "notice_period": f"{personal.get('notice_period_days', 30)} days (currently serving notice period; negotiable for immediate joining)",
+                "notice_period": personal.get("notice_period") or qa_bank.get("notice_period") or f"{personal.get('notice_period_days', 0)} days",
+                "serving_notice_period": personal.get("serving_notice_period", False),
+                "last_working_day": personal.get("last_working_day", "26/11/2026"),
+                "immediate_joiner": self.profile_repo._is_immediate_joiner(profile),
                 "interview_availability": "Available on short notice for virtual or in-person interviews",
                 "compensation_goals": {
                     "current_ctc_india": f"{comp.get('current_ctc_lpa', 14)} LPA",

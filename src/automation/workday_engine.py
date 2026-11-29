@@ -120,8 +120,9 @@ class WorkdayAutoApplyEngine:
         notice_inputs = await self.page.query_selector_all(
             "input[data-automation-id*='notice'], input[name*='notice'], input[placeholder*='notice']"
         )
+        notice_val = self.personal.get("notice_period") or self.candidate.get("qa_bank", {}).get("notice_period") or "Immediate Joiner"
         for n_input in notice_inputs:
-            await n_input.fill("30 days / Negotiable")
+            await n_input.fill(notice_val)
 
     async def _safe_fill(self, selector: str, value: str) -> bool:
         """Fill an element safely if visible without throwing unhandled exceptions."""

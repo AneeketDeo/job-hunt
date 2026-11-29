@@ -304,6 +304,7 @@ class NaukriAutoApplyEngine:
         """Wait for Naukri React SPA to hydrate past its loading spinner before scanning DOM."""
         hydration_selectors = (
             "button#apply-button, button.apply-button, button[class*='apply-button'], "
+            "[class*='apply-button-container'], [id*='already-applied'], "
             "#company-site-button, button:has-text('Apply on company site'), "
             "button:has-text('Already Applied'), .already-applied, .applied-tag, "
             "h1.jd-header-title, [class*='jd-header-title'], div:has-text('no longer active')"
@@ -339,25 +340,33 @@ class NaukriAutoApplyEngine:
             return None
 
     async def _check_already_applied(self, page: Page) -> bool:
-        """Check if listing shows an 'Already Applied' badge or button."""
-        selectors = [
-            "button#apply-button:has-text('Applied')",
-            "button:has-text('Already Applied')",
-            "span:has-text('Already Applied')",
-            ".already-applied",
-            "div:has-text('You have already applied')",
-            ".applied-tag",
-            "#already-applied",
-        ]
-        for sel in selectors:
-            try:
-                el = await page.query_selector(sel)
-                if el and await el.is_visible():
-                    txt = (await el.inner_text() or "").strip()
-                    if len(txt) < 120:
-                        return True
-            except Exception:
-                pass
+        """Check if listing already displays an 'Applied' or 'Already Applied' status badge/container."""
+        try:
+            detected = await page.evaluate(
+                """() => {
+                    const isVis = (el) => {
+                        if (!el) return false;
+                        const st = window.getComputedStyle(el);
+                        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                        return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+                    };
+                    const btnNodes = document.querySelectorAll(
+                        '#apply-button, .apply-button, [class*="apply-button"], [id*="already-applied"], .already-applied, .applied-tag'
+                    );
+                    for (const el of btnNodes) {
+                        if (!isVis(el) || el.closest('header, nav, footer')) continue;
+                        const t = (el.innerText || '').trim().toLowerCase();
+                        if (t === 'applied' || t === 'already applied' || t.includes('already applied') || t.includes('you have already applied')) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }"""
+            )
+            if detected:
+                return True
+        except Exception:
+            pass
         return False
 
     async def _locate_apply_button(self, page: Page):
@@ -384,7 +393,6 @@ class NaukriAutoApplyEngine:
                     txt = (await btn.inner_text() or "").strip().lower()
                     if "already applied" in txt or txt == "applied":
                         continue
-                    # Ensure we aren't clicking an element inside top nav/footer
                     in_chrome = await btn.evaluate("node => !!node.closest('header, nav, footer')")
                     if in_chrome:
                         continue
@@ -394,32 +402,47 @@ class NaukriAutoApplyEngine:
         return None
 
     async def _check_easy_apply_success(self, page: Page) -> bool:
-        """Check if application success message, banner, or toast appeared."""
-        success_selectors = [
-            "button#apply-button:has-text('Applied')",
-            "button#apply-button[disabled]",
-            ".apply-message",
-            ".success-message",
-            ".applied-msg",
-            ".apply-success-container",
-            ".already-applied",
-            "span:has-text('Applied to')",
-            "div.apply-message:has-text('Applied')",
-            "div:has-text('Application sent')",
-            "div:has-text('Successfully applied')",
-            "div:has-text('Applied successfully')",
-            "button:has-text('Already Applied')",
-            "button:has-text('Applied')",
-        ]
-        for sel in success_selectors:
-            try:
-                el = await page.query_selector(sel)
-                if el and await el.is_visible():
-                    txt = (await el.inner_text() or "").strip().lower()
-                    if len(txt) < 150 and ("applied" in txt or "application sent" in txt):
-                        return True
-            except Exception:
-                pass
+        """Check if Naukri application success banner, green card, or Applied state appeared."""
+        # 1. Precision DOM evaluator covering all CSS-module banners (e.g. 'Applied to "Lead Agentic AI Engineer"')
+        try:
+            dom_match = await page.evaluate(
+                """() => {
+                    const isVis = (el) => {
+                        if (!el) return false;
+                        const st = window.getComputedStyle(el);
+                        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                        return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+                    };
+                    // Check header button/container state
+                    const btnNodes = document.querySelectorAll(
+                        '#apply-button, .apply-button, [class*="apply-button"], [id*="already-applied"], .already-applied, .applied-msg, .apply-message, .apply-success-container, .success-message'
+                    );
+                    for (const el of btnNodes) {
+                        if (!isVis(el) || el.closest('header, nav, footer')) continue;
+                        const t = (el.innerText || '').trim().toLowerCase();
+                        if (t === 'applied' || t.includes('already applied') || t.includes('applied to') || t.includes('successfully applied') || t.includes('application sent')) {
+                            return 'container:' + t.slice(0, 60);
+                        }
+                    }
+                    // Check confirmation banner / green header text (tag-agnostic!)
+                    const confirmRe = /^(applied to\\s+["'“]?|you have successfully applied|successfully applied|applied successfully|application sent|you have already applied)/i;
+                    for (const el of document.querySelectorAll('span, div, p, h1, h2, h3, strong')) {
+                        if (!isVis(el)) continue;
+                        if (el.closest('header, nav, footer, [class*="similar"], [class*="interested"]')) continue;
+                        const t = (el.innerText || '').trim();
+                        if (t.length > 0 && t.length < 220 && confirmRe.test(t)) {
+                            return 'banner:' + t.slice(0, 60);
+                        }
+                    }
+                    return '';
+                }"""
+            )
+            if dom_match:
+                logger.info(f"[PATH1-CONFIRM] Verified Naukri confirmation via DOM ({dom_match}).")
+                return True
+        except Exception:
+            pass
+
         return False
 
     async def _handle_naukri_resume_update_prompt(self, page: Page) -> bool:

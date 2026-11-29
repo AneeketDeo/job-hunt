@@ -244,6 +244,77 @@ class ProfileRepository:
                     return True
         return False
 
+    @staticmethod
+    def _is_immediate_joiner(profile: Dict[str, Any]) -> bool:
+        personal = profile.get("personal", {})
+        qa = profile.get("qa_bank", {})
+        days_int = int(personal.get("notice_period_days", 0))
+        qa_np = str(qa.get("notice_period", "")).lower()
+        pers_np = str(personal.get("notice_period", "")).lower()
+        return (days_int <= 0) or ("immediate" in qa_np) or ("immediate" in pers_np)
+
+    def _resolve_notice_or_lwd(
+        self,
+        profile: Dict[str, Any],
+        q_lower: str,
+        choices: Optional[List[str]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Shared resolver for Last Working Day, Serving Notice, and Notice Period queries."""
+        personal = profile.get("personal", {})
+        qa = profile.get("qa_bank", {})
+        is_immediate = self._is_immediate_joiner(profile)
+        days_int = 0 if is_immediate else int(personal.get("notice_period_days", 30))
+        raw_lwd = str(personal.get("last_working_day", "")).strip()
+
+        # 1. Official Last Working Day (LWD)
+        if any(w in q_lower for w in ["last working day", "official last working", "last working date"]) or re.search(r"\blwd\b", q_lower):
+            if choices:
+                prio = ["immediate", "0", "already", "completed", "15"] if is_immediate else ["30", "month", "immediate"]
+                for token in prio:
+                    for c in choices:
+                        if token in c.lower():
+                            return {"answer": c, "is_known": True, "reason": "last_working_day_choice"}
+                return {"answer": choices[0], "is_known": True, "reason": "last_working_day_default"}
+            if raw_lwd and re.search(r"\d{1,4}[-/]\d{1,2}[-/]\d{2,4}", raw_lwd):
+                return {"answer": f"{raw_lwd} (Immediate Joiner, notice period served)", "is_known": True, "reason": "last_working_day"}
+            if is_immediate:
+                return {"answer": "26/11/2026 (Already served notice period - Immediate Joiner)", "is_known": True, "reason": "last_working_day"}
+            lwd_date = (datetime.now() + timedelta(days=days_int)).strftime("%d-%b-%Y")
+            return {"answer": f"{lwd_date} ({days_int} days notice, negotiable)", "is_known": True, "reason": "last_working_day"}
+
+        # 2. Serving Notice Period?
+        if any(w in q_lower for w in ["serving notice", "notice period served", "currently serving"]):
+            if choices:
+                if is_immediate or personal.get("serving_notice_period") is False:
+                    for token in ["immediate", "already served", "not serving", "no"]:
+                        for c in choices:
+                            if token in c.lower():
+                                return {"answer": c, "is_known": True, "reason": "serving_notice"}
+                    return {"answer": self._match_or_value("No", choices), "is_known": True, "reason": "serving_notice"}
+                return {"answer": self._match_or_value("Yes", choices), "is_known": True, "reason": "serving_notice"}
+            if is_immediate or personal.get("serving_notice_period") is False:
+                ans = qa.get("serving_notice") or f"Immediate Joiner (Notice served, LWD: {raw_lwd or '26/11/2026'})"
+                return {"answer": ans, "is_known": True, "reason": "serving_notice"}
+            return {"answer": "Yes", "is_known": True, "reason": "serving_notice"}
+
+        # 3. Notice Period / How soon can you join?
+        if any(w in q_lower for w in ["notice period", "notice", "days required", "how soon can you join", "earliest joining", "joining time"]):
+            if choices:
+                prio = ["immediate", "0 day", "0 month", "less than 15", "< 15", "15 days", "within 15"] if is_immediate else ["30", "month", "immediate"]
+                for token in prio:
+                    for c in choices:
+                        if token in c.lower():
+                            return {"answer": c, "is_known": True, "reason": "notice_period_choice"}
+                return {"answer": choices[0], "is_known": True, "reason": "notice_period_default"}
+            if "(days)" in q_lower or "in days" in q_lower:
+                return {"answer": str(days_int), "is_known": True, "reason": "notice_period_days"}
+            if is_immediate:
+                ans = qa.get("notice_period") or "Immediate Joiner"
+                return {"answer": ans, "is_known": True, "reason": "notice_period_immediate"}
+            return {"answer": f"{days_int} days", "is_known": True, "reason": "notice_period_days"}
+
+        return None
+
     def get_answer(
         self,
         question: str,
@@ -262,35 +333,10 @@ class ProfileRepository:
 
         q_lower = question.lower().strip()
 
-        # 1. Direct Pattern Matching
-        if any(w in q_lower for w in ["last working day", "official last working", "last working date"]) or re.search(r"\blwd\b", q_lower):
-            days_int = int(personal.get("notice_period_days", 30))
-            if choices:
-                for c in choices:
-                    if "30" in c.lower() or "month" in c.lower() or "immediate" in c.lower():
-                        return c
-                return choices[0]
-            lwd_date = (datetime.now() + timedelta(days=days_int)).strftime("%d-%b-%Y")
-            return f"{lwd_date} ({days_int} days notice, negotiable)"
-
-        if any(w in q_lower for w in ["serving notice", "notice period served"]):
-            ans = "Yes" if personal.get("serving_notice_period", True) else "No"
-            return self._match_or_value(ans, choices)
-
-        if "notice period" in q_lower or "notice" in q_lower or "days required" in q_lower:
-            days = str(personal.get("notice_period_days", 30))
-            if choices:
-                # Prioritize choice containing "30" (candidate notice)
-                for c in choices:
-                    if "30" in c.lower():
-                        return c
-                for c in choices:
-                    if "month" in c.lower() or "immediate" in c.lower():
-                        return c
-                return choices[0]
-            if "(days)" in q_lower or "in days" in q_lower:
-                return days
-            return f"{days} days"
+        # 1. Direct Pattern Matching (Notice / LWD first via shared helper)
+        notice_res = self._resolve_notice_or_lwd(profile, q_lower, choices)
+        if notice_res:
+            return notice_res["answer"]
 
         # Expected CTC / Compensation (detects expected fixed ctc, expected package, etc.)
         if "expect" in q_lower and any(w in q_lower for w in ["ctc", "salary", "compensation", "fixed", "package"]):
@@ -492,31 +538,10 @@ class ProfileRepository:
         q_lower = question.lower().strip()
         q_tokens = set(re.findall(r"\w+", q_lower))
 
-        # Check Official Last Working Day (LWD)
-        if any(w in q_lower for w in ["last working day", "official last working", "last working date"]) or re.search(r"\blwd\b", q_lower):
-            days_int = int(personal.get("notice_period_days", 30))
-            if choices:
-                for c in choices:
-                    if "30" in c.lower() or "month" in c.lower() or "immediate" in c.lower():
-                        return {"answer": c, "is_known": True, "reason": "last_working_day_choice"}
-                return {"answer": choices[0], "is_known": True, "reason": "last_working_day_default"}
-            lwd_date = (datetime.now() + timedelta(days=days_int)).strftime("%d-%b-%Y")
-            return {"answer": f"{lwd_date} ({days_int} days notice, negotiable)", "is_known": True, "reason": "last_working_day"}
-
-        # Check Notice Period
-        if any(w in q_lower for w in ["serving notice", "notice period served"]):
-            ans = "Yes" if personal.get("serving_notice_period", True) else "No"
-            return {"answer": self._match_or_value(ans, choices), "is_known": True, "reason": "serving_notice"}
-
-        if "notice period" in q_lower or "notice" in q_lower or "days required" in q_lower:
-            days = str(personal.get("notice_period_days", 30))
-            if choices:
-                for c in choices:
-                    if "30" in c.lower() or "month" in c.lower() or "immediate" in c.lower():
-                        return {"answer": c, "is_known": True, "reason": "notice_period_choice"}
-                return {"answer": choices[0], "is_known": True, "reason": "notice_period_default"}
-            ans_str = days if ("(days)" in q_lower or "in days" in q_lower) else f"{days} days"
-            return {"answer": ans_str, "is_known": True, "reason": "notice_period_days"}
+        # Check Official Last Working Day (LWD) / Notice Period via shared helper
+        notice_res = self._resolve_notice_or_lwd(profile, q_lower, choices)
+        if notice_res:
+            return notice_res
 
         # Expected CTC
         if "expect" in q_lower and any(w in q_lower for w in ["ctc", "salary", "compensation", "fixed", "package"]):

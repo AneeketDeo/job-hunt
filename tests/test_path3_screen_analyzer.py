@@ -47,11 +47,15 @@ def test_profile_hr_screening_fields():
     assert exp_months["answer"] == "36", f"Got: {exp_months}"
     print(f"  ✅ 'Total relevant experience (in Months)*' -> '{exp_months['answer']}'")
 
-    # Notice period in days
+    # Notice period in days & Immediate Joiner sync (LWD: 26/11/2026)
     np_days = repo.get_answer_details("Notice Period (days)*")
     assert np_days["is_known"] is True
-    assert np_days["answer"] == "30", f"Got: {np_days}"
+    assert np_days["answer"] == "0", f"Expected '0' for immediate joiner, got: {np_days}"
     print(f"  ✅ 'Notice Period (days)*' -> '{np_days['answer']}'")
+
+    np_text = repo.get_answer_details("Notice Period")
+    assert np_text["is_known"] is True and "immediate" in np_text["answer"].lower()
+    print(f"  ✅ 'Notice Period' -> '{np_text['answer']}'")
 
     # Relatives vs Degree distinction
     rel_res = repo.get_answer_details(
@@ -434,9 +438,44 @@ def test_naukri_path2_chatbot_dom():
     print("\n--- Test 6: Live Playwright Naukri 2026 Path 2 Chatbot Flow ---")
     repo = ProfileRepository()
     lwd_res = repo.get_answer_details("What is your Official Last working Day?")
-    assert lwd_res["is_known"] is True and "days notice" in lwd_res["answer"]
+    assert lwd_res["is_known"] is True and "26/11/2026" in lwd_res["answer"], f"Got: {lwd_res}"
     print(f"  ✅ ProfileRepository 'Official Last working Day' -> '{lwd_res['answer']}'")
     asyncio.run(safe_playwright_exec(_run_live_naukri_path2_chatbot_test))
+
+
+async def _run_naukri_applied_banner_dom_test():
+    from playwright.async_api import async_playwright
+
+    # Exact CSS-module Applied card (FIS / Leading Client / Jade Global / Cybage pattern)
+    banner_html = """
+    <!DOCTYPE html>
+    <html><body>
+      <div class="styles_apply-confirm__xyz">
+        <div class="styles_msg__abc">Applied to "Lead Agentic AI Engineer"</div>
+      </div>
+      <div class="styles_jhc__apply-button-container__5Bqnb">Applied</div>
+      <div class="styles_similar-jobs__123">
+        <span>Applied to similar roles later</span>
+      </div>
+    </body></html>
+    """
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        page = await browser.new_page()
+        await page.set_content(banner_html)
+        eng = NaukriAutoApplyEngine(headless=True, dry_run=True)
+        is_success = await eng._check_easy_apply_success(page)
+        is_already = await eng._check_already_applied(page)
+        await browser.close()
+        assert is_success is True, "Must detect 'Applied to \"Lead Agentic AI Engineer\"' green banner!"
+        assert is_already is True, "Must detect 'styles_jhc__apply-button-container__5Bqnb' -> 'Applied'!"
+        print("  ✅ Detected CSS-module 'Applied to \"Lead Agentic AI Engineer\"' banner & 'Applied' button container")
+
+
+def test_naukri_applied_banner_dom():
+    """Verify Path 1 & Already-Applied DOM confirmation catches CSS-module Naukri banners (FIS fix)."""
+    print("\n--- Test 7: Naukri Applied Confirmation Banner & Container Detection ---")
+    asyncio.run(safe_playwright_exec(_run_naukri_applied_banner_dom_test))
 
 
 if __name__ == "__main__":
@@ -446,4 +485,5 @@ if __name__ == "__main__":
     test_live_greenhouse_dom()
     test_naukri_and_ats_methods()
     test_naukri_path2_chatbot_dom()
+    test_naukri_applied_banner_dom()
     print("\n🎉 ALL PATH 1/2/3, SCREENING AGENT & VALIDATION TESTS PASSED SUCCESSFULLY!\n")

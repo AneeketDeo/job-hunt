@@ -1012,9 +1012,10 @@ class AdaptiveExternalApplyEngine:
         await self._fill_first(["input[name*='address' i]", "input[placeholder*='Address' i]"], "Pune, Maharashtra, India", scope=target)
 
         # 6. Current Company & Title
-        await self._fill_first(["input[name*='company' i]", "input[name*='employer' i]", "input[placeholder*='Current Company' i]"], "Enterprise AI Solutions", scope=target)
-        await self._fill_first(["input[name*='title' i]", "input[name*='designation' i]", "input[placeholder*='Current Title' i]"], "GenAI Systems Engineer", scope=target)
-        await self._fill_first(["input[name*='notice' i]", "input[placeholder*='Notice Period' i]"], "30 days", scope=target)
+        await self._fill_first(["input[name*='company' i]", "input[name*='employer' i]", "input[placeholder*='Current Company' i]"], self.candidate.get("experience", {}).get("current_company", "Enterprise AI Solutions"), scope=target)
+        await self._fill_first(["input[name*='title' i]", "input[name*='designation' i]", "input[placeholder*='Current Title' i]"], self.candidate.get("experience", {}).get("current_designation", "GenAI Systems Engineer"), scope=target)
+        notice_val = self.profile_repo.get_answer("notice period", is_dubai=is_dubai) or "Immediate Joiner"
+        await self._fill_first(["input[name*='notice' i]", "input[placeholder*='Notice Period' i]"], notice_val, scope=target)
 
         # 7. Salary / Compensation
         salary_text = "AED 18,000 – 22,000 / month" if is_dubai else "18.5 LPA"
