@@ -325,10 +325,125 @@ def test_naukri_and_ats_methods():
     print("  ✅ All engine contracts, SPA hydration & unconfirmed-apply guard verified")
 
 
+async def _run_live_naukri_path2_chatbot_test():
+    from playwright.async_api import async_playwright
+
+    # Exact replica of live Naukri 2026 chatbot DOM: 0x0 ._chatBotContainer + fixed .chatbot_Drawer + delayed loader + contenteditable textArea
+    mock_naukri_html = """
+    <!DOCTYPE html>
+    <html>
+    <head><title>Naukri Job Listing</title></head>
+    <body>
+      <button id="apply-button" onclick="openBot()">Apply</button>
+      <div id="chatbot-container"> </div>
+      <div id="_ftg1k0076ChatbotContainer" class="_chatBotContainer" style="width:0;height:0;">
+        <div id="_ftg1k0076Drawer" class="chatbot_Drawer chatbot_right" style="display:none;position:fixed;right:0;top:0;width:400px;height:600px;">
+          <div class="chatbot_MessageContainer">
+            <ul class="list" id="chatList">
+              <li class="botItem chatbot_ListItem">
+                <div class="botMsg msg"><div><span>Hi Aneeket Deo, thank you for showing interest. Kindly answer all the recruiter's questions to successfully apply for the job.</span></div></div>
+              </li>
+              <li class="botItem loader chatbot_ListItem" id="loaderLi">
+                <div class="botMsg msg"><div><span><div id="typing"><span class="_chatBotdot"></span></div></span></div></div>
+              </li>
+            </ul>
+            <div class="footerInputBoxWrapper">
+              <div id="userInput__ftg1k0076InputBox" class="textArea" contenteditable="true" data-placeholder="Type message here..." oninput="onType()"></div>
+            </div>
+            <div class="sendMsgbtn_container">
+              <div id="sendWrap" class="send disabled">
+                <div class="sendMsg" tabindex="0" onclick="submitMsg()">Save</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <script>
+        let qIdx = 0;
+        function openBot() {
+          setTimeout(() => {
+            document.getElementById('_ftg1k0076Drawer').style.display = 'block';
+            setTimeout(() => {
+              document.getElementById('loaderLi').style.display = 'none';
+              addBotMsg('What is your Official Last working Day?');
+            }, 900);
+          }, 1200);
+        }
+        function addBotMsg(txt) {
+          const li = document.createElement('li');
+          li.className = 'botItem chatbot_ListItem';
+          li.innerHTML = `<div class="botMsg msg"><div><span>${txt}</span></div></div>`;
+          document.getElementById('chatList').appendChild(li);
+        }
+        function onType() {
+          const inp = document.getElementById('userInput__ftg1k0076InputBox');
+          const wrap = document.getElementById('sendWrap');
+          if (inp.innerText.trim().length > 0) wrap.className = 'send';
+          else wrap.className = 'send disabled';
+        }
+        function submitMsg() {
+          const wrap = document.getElementById('sendWrap');
+          if (wrap.classList.contains('disabled')) return;
+          const inp = document.getElementById('userInput__ftg1k0076InputBox');
+          inp.innerText = '';
+          wrap.className = 'send disabled';
+          qIdx++;
+          if (qIdx === 1) {
+            addBotMsg('Are you open to hybrid mode of work?');
+          } else {
+            document.getElementById('_ftg1k0076Drawer').style.display = 'none';
+            const btn = document.getElementById('apply-button');
+            btn.innerText = 'Applied';
+            btn.disabled = true;
+          }
+        }
+      </script>
+    </body>
+    </html>
+    """
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        ctx = await browser.new_context()
+        page = await ctx.new_page()
+        await page.set_content(mock_naukri_html)
+
+        engine = NaukriAutoApplyEngine(headless=True, dry_run=False)
+        await page.click("#apply-button")
+
+        outcome, _ = await engine._detect_post_apply_outcome(ctx, page, timeout=8.0)
+        assert outcome == "path_2_chatbot", f"Expected 'path_2_chatbot', got '{outcome}'"
+        print("  ✅ Reactive Post-Apply Watcher caught delayed 1.2s Naukri chatbot drawer as 'path_2_chatbot'")
+
+        res = await engine._execute_path_2_questionnaire(
+            page,
+            is_dubai=False,
+            dry_run=False,
+            timestamp="test_p2",
+            job_info={"job_id": "mock_zensar_p2", "title": "GenAI Dev", "company": "Zensar"},
+        )
+        await browser.close()
+
+        assert res["status"] == "applied", f"Expected applied, got {res}"
+        assert len(res["questions_answered"]) == 2, f"Expected 2 questions answered, got {res['questions_answered']}"
+        print(f"  ✅ Path 2 solved Official LWD + Hybrid Work via contenteditable & completed: {res['questions_answered']}")
+
+
+def test_naukri_path2_chatbot_dom():
+    """Verify Path 2 anticipates delayed drawer, typing loader, greeting skip, and contenteditable Save."""
+    print("\n--- Test 6: Live Playwright Naukri 2026 Path 2 Chatbot Flow ---")
+    repo = ProfileRepository()
+    lwd_res = repo.get_answer_details("What is your Official Last working Day?")
+    assert lwd_res["is_known"] is True and "days notice" in lwd_res["answer"]
+    print(f"  ✅ ProfileRepository 'Official Last working Day' -> '{lwd_res['answer']}'")
+    asyncio.run(safe_playwright_exec(_run_live_naukri_path2_chatbot_test))
+
+
 if __name__ == "__main__":
     test_profile_hr_screening_fields()
     test_screening_question_agent()
     test_pending_questions_dual_queues_and_api()
     test_live_greenhouse_dom()
     test_naukri_and_ats_methods()
-    print("\n🎉 ALL PATH 3, SCREENING AGENT & VALIDATION TESTS PASSED SUCCESSFULLY!\n")
+    test_naukri_path2_chatbot_dom()
+    print("\n🎉 ALL PATH 1/2/3, SCREENING AGENT & VALIDATION TESTS PASSED SUCCESSFULLY!\n")

@@ -1,6 +1,7 @@
 import os
 import json
 import re
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from config.settings import settings
@@ -262,6 +263,16 @@ class ProfileRepository:
         q_lower = question.lower().strip()
 
         # 1. Direct Pattern Matching
+        if any(w in q_lower for w in ["last working day", "official last working", "last working date"]) or re.search(r"\blwd\b", q_lower):
+            days_int = int(personal.get("notice_period_days", 30))
+            if choices:
+                for c in choices:
+                    if "30" in c.lower() or "month" in c.lower() or "immediate" in c.lower():
+                        return c
+                return choices[0]
+            lwd_date = (datetime.now() + timedelta(days=days_int)).strftime("%d-%b-%Y")
+            return f"{lwd_date} ({days_int} days notice, negotiable)"
+
         if any(w in q_lower for w in ["serving notice", "notice period served"]):
             ans = "Yes" if personal.get("serving_notice_period", True) else "No"
             return self._match_or_value(ans, choices)
@@ -480,6 +491,17 @@ class ProfileRepository:
 
         q_lower = question.lower().strip()
         q_tokens = set(re.findall(r"\w+", q_lower))
+
+        # Check Official Last Working Day (LWD)
+        if any(w in q_lower for w in ["last working day", "official last working", "last working date"]) or re.search(r"\blwd\b", q_lower):
+            days_int = int(personal.get("notice_period_days", 30))
+            if choices:
+                for c in choices:
+                    if "30" in c.lower() or "month" in c.lower() or "immediate" in c.lower():
+                        return {"answer": c, "is_known": True, "reason": "last_working_day_choice"}
+                return {"answer": choices[0], "is_known": True, "reason": "last_working_day_default"}
+            lwd_date = (datetime.now() + timedelta(days=days_int)).strftime("%d-%b-%Y")
+            return {"answer": f"{lwd_date} ({days_int} days notice, negotiable)", "is_known": True, "reason": "last_working_day"}
 
         # Check Notice Period
         if any(w in q_lower for w in ["serving notice", "notice period served"]):

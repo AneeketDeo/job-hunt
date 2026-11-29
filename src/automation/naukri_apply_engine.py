@@ -166,41 +166,24 @@ class NaukriAutoApplyEngine:
             except Exception:
                 pass
             await apply_btn.click(force=True)
-            await asyncio.sleep(2.0)
 
-            # Check for Naukri "Apply without updating" / "Skip & Apply" / "Keep resume updated" modal!
-            await self._handle_naukri_resume_update_prompt(page)
+            # Reactive Post-Apply Pattern Watcher: anticipates slower chatbot drawers, modals, redirects, or Easy Apply
+            outcome, target_page = await self._detect_post_apply_outcome(context, page, timeout=12.0)
 
-            # 1. Check if clicking Apply opened external popup or navigated externally (Path 3)
-            target_page = await self._resolve_external_page(context, page, timeout=3.5)
-            if target_page != page or "naukri.com" not in page.url.lower():
-                logger.info(f"Apply button redirected externally to ({target_page.url}). Switching to Path 3.")
+            if outcome == "path_3_external":
+                logger.info(f"Post-apply outcome -> Path 3 External ATS ({target_page.url}).")
                 return await self._execute_path_3_external(
                     context, target_page, is_dubai=is_dubai, dry_run=is_dry_run, timestamp=timestamp, job_info=job_info
                 )
 
-            # 2. Check for 1-Click Easy Apply Success FIRST (Path 1)
-            if await self._check_easy_apply_success(page):
-                logger.info("Path 1 (1-Click Easy Apply) succeeded!")
-                proof_p1 = await self._capture_naukri_screenshot(page, f"naukri_path1_verified_{timestamp}")
-                result["path"] = "path_1_easy_apply"
-                result["status"] = "applied"
-                result["message"] = "1-Click Easy Apply completed directly using your authenticated Naukri profile."
-                result["proof_screenshot"] = proof_p1
-                return result
-
-            # 3. Check for In-App Questionnaire / Chatbot Modal (Path 2)
-            has_questionnaire = await self._detect_in_app_questionnaire(page)
-            if has_questionnaire:
-                logger.info("Detected In-App Questionnaire / Chatbot Modal. Executing Path 2...")
+            if outcome == "path_2_chatbot":
+                logger.info("Post-apply outcome -> Path 2 In-App Questionnaire / Chatbot Modal.")
                 return await self._execute_path_2_questionnaire(
                     page, is_dubai=is_dubai, dry_run=is_dry_run, timestamp=timestamp, job_info=job_info
                 )
 
-            # 4. Check for success again after brief settling delay
-            await asyncio.sleep(2.0)
-            if await self._check_easy_apply_success(page) or await self._check_already_applied(page):
-                logger.info("Path 1 (1-Click Easy Apply) confirmed on secondary check!")
+            if outcome == "path_1_easy_apply":
+                logger.info("Post-apply outcome -> Path 1 (1-Click Easy Apply) confirmed!")
                 proof_p1 = await self._capture_naukri_screenshot(page, f"naukri_path1_verified_{timestamp}")
                 result["path"] = "path_1_easy_apply"
                 result["status"] = "applied"
@@ -208,15 +191,7 @@ class NaukriAutoApplyEngine:
                 result["proof_screenshot"] = proof_p1
                 return result
 
-            # 5. Check if delayed external redirect occurred
-            target_page = await self._resolve_external_page(context, page, timeout=2.5)
-            if target_page != page or "naukri.com" not in target_page.url.lower():
-                logger.info(f"Delayed external redirect detected to ({target_page.url}). Engaging Path 3.")
-                return await self._execute_path_3_external(
-                    context, target_page, is_dubai=is_dubai, dry_run=is_dry_run, timestamp=timestamp, job_info=job_info
-                )
-
-            # 6. Do NOT falsely report 'applied' in Live Mode without confirmation!
+            # Unconfirmed after full timeout: capture diagnostic screenshot & never mark 'applied' in Live Mode
             proof_unconf = await self._capture_naukri_screenshot(page, f"naukri_apply_unconfirmed_{timestamp}")
             if is_dry_run:
                 result["path"] = "path_1_easy_apply"
@@ -225,10 +200,10 @@ class NaukriAutoApplyEngine:
                 result["proof_screenshot"] = proof_unconf
                 return result
 
-            logger.warning("Clicked Apply button on Naukri, but no Applied confirmation, questionnaire, or external redirect occurred.")
+            logger.warning("Clicked Apply button on Naukri, but no Applied confirmation, questionnaire, or external redirect occurred within 12s.")
             result["path"] = "path_1_easy_apply"
             result["status"] = "failed"
-            result["message"] = "Clicked Apply, but Naukri did not show an Applied confirmation (session, captcha, or modal may have blocked submission)."
+            result["message"] = "Clicked Apply, but Naukri did not show an Applied confirmation, chatbot drawer, or external redirect."
             result["proof_screenshot"] = proof_unconf
             return result
 
@@ -475,46 +450,117 @@ class NaukriAutoApplyEngine:
         return False
 
     # =========================================================================
-    # PATH 2: IN-APP QUESTIONNAIRE & CHATBOT ANSWERING
+    # REACTIVE POST-APPLY OUTCOME WATCHER & PATH 2 CHATBOT ENGINE
     # =========================================================================
-    async def _detect_in_app_questionnaire(self, page: Page) -> bool:
-        """Detect if clicking apply opened an in-app questionnaire drawer or chatbot."""
+    async def _detect_post_apply_outcome(
+        self, context: BrowserContext, page: Page, timeout: float = 12.0
+    ):
+        """Continuously monitor DOM, popups, and URL redirects right after clicking Apply.
+
+        Anticipates delayed Naukri chatbot drawers (e.g. 2-6s animation + typing loader),
+        resume-update modals, external redirects, or direct Easy Apply confirmations.
+        """
+        start = asyncio.get_event_loop().time()
+        while (asyncio.get_event_loop().time() - start) < timeout:
+            # 1. Dismiss any "Apply without updating" / "Skip & Apply" modal first
+            await self._handle_naukri_resume_update_prompt(page)
+
+            # 2. Check Path 3: Popup/New Tab or page navigation away from naukri.com
+            for p in context.pages:
+                try:
+                    p_url = p.url.lower()
+                    if p != page and "naukri.com" not in p_url and p_url != "about:blank" and len(p_url) > 10:
+                        await p.bring_to_front()
+                        return "path_3_external", p
+                except Exception:
+                    pass
+            try:
+                if "naukri.com" not in page.url.lower() and page.url.lower() != "about:blank":
+                    return "path_3_external", page
+            except Exception:
+                pass
+
+            # Check for intermediate Naukri external-redirect confirmation modal
+            try:
+                for sel in [
+                    "button:has-text('Proceed to company website')",
+                    "button:has-text('Continue to company website')",
+                    "button:has-text('Continue to company site')",
+                    "div[class*='redirect'] button",
+                    "div[class*='redirect'] a",
+                ]:
+                    r_btn = await page.query_selector(sel)
+                    if r_btn and await r_btn.is_visible():
+                        await r_btn.click(force=True)
+                        ext = await self._resolve_external_page(context, page, timeout=8.0)
+                        return "path_3_external", ext
+            except Exception:
+                pass
+
+            # 3. Check Path 2: In-App Recruiter Chatbot Drawer / Questionnaire
+            if await self._detect_in_app_questionnaire(page):
+                return "path_2_chatbot", page
+
+            # 4. Check Path 1: Easy Apply Confirmation (wait >=1.2s before declaring Path 1 so chatbot race never triggers false positive)
+            if (asyncio.get_event_loop().time() - start) >= 1.2:
+                if await self._check_easy_apply_success(page) or await self._check_already_applied(page):
+                    return "path_1_easy_apply", page
+
+            await asyncio.sleep(0.4)
+
+        return "unconfirmed", page
+
+    async def _get_chatbot_container(self, page: Page):
+        """Locate the visible positioned Naukri chatbot drawer/container (skipping 0x0 wrappers & navbar)."""
         modal_selectors = [
-            ".chatbot-container",
             ".chatbot_Drawer",
+            ".chatbot_DrawerContentWrapper",
+            ".chatbot_MessageContainer",
+            ".chatbot-container",
             "form#chatbot-form",
-            "div[class*='chatbot']",
-            ".apply-message-container",
             ".qna-container",
-            "div[class*='chatbotDrawer']",
             ".apply-dialog",
             ".bot-container",
         ]
-        container = None
         for sel in modal_selectors:
             try:
                 el = await page.query_selector(sel)
                 if el and await el.is_visible():
-                    container = el
-                    break
+                    in_nav = await el.evaluate("node => !!node.closest('header, nav, .nI-gNb-drawer')")
+                    if not in_nav:
+                        return el
             except Exception:
                 pass
+        return None
 
+    async def _detect_in_app_questionnaire(self, page: Page) -> bool:
+        """Detect if clicking apply opened an in-app questionnaire drawer or Naukri recruiter chatbot."""
+        container = await self._get_chatbot_container(page)
         if not container:
             return False
 
-        # Must contain actual questions or interactive input elements
+        # Verify actual chatbot/interactive elements exist inside the drawer
         interactive_selectors = [
+            "div.textArea[contenteditable='true']",
+            "[contenteditable='true']",
+            "[data-placeholder*='Type message' i]",
+            ".sendMsgbtn_container",
+            "div.sendMsg",
+            "input[type='text']",
+            "input[type='number']",
+            "textarea",
+            ".ssrc__radio-btn-container",
+            ".singleselect-radiobutton-container",
+            "input[type='radio']",
+            "input[type='checkbox']",
             ".chips-wrap",
             ".chip",
             "button.quick-reply-btn",
-            ".radio-btn-container",
-            "input[type='radio']",
-            "textarea",
+            ".botMsg",
+            "li.botItem",
             ".bot-question-text",
             ".chat-question",
             ".quesText",
-            ".botMessage",
             ".question-title",
         ]
         for isel in interactive_selectors:
@@ -527,6 +573,65 @@ class NaukriAutoApplyEngine:
 
         return False
 
+    async def _wait_for_chatbot_settle(self, page: Page, scope, prev_question: str = "", timeout: float = 6.0) -> str:
+        """Wait for Naukri chatbot typing indicator (li.botItem.loader / #typing) to vanish and next question to render."""
+        start = asyncio.get_event_loop().time()
+        latest_q = ""
+        while (asyncio.get_event_loop().time() - start) < timeout:
+            # 1. Check if chatbot closed or completion banner appeared
+            if await self._is_chatbot_completed(page, scope):
+                return "__CHATBOT_COMPLETED__"
+
+            # 2. Check if typing dots loader is still animating
+            typing_active = False
+            try:
+                loader = await scope.query_selector("li.botItem.loader, #typing, span._chatBotdot")
+                if loader and await loader.is_visible():
+                    typing_active = True
+            except Exception:
+                pass
+
+            latest_q = await self._get_current_question_text(scope)
+            if not typing_active and latest_q and latest_q != "Screening Question":
+                if not prev_question or latest_q != prev_question:
+                    await asyncio.sleep(0.35)
+                    return latest_q
+
+            await asyncio.sleep(0.4)
+
+        return latest_q or await self._get_current_question_text(scope)
+
+    async def _is_chatbot_completed(self, page: Page, scope) -> bool:
+        """Detect if the Naukri chatbot finished submitting and confirmed application."""
+        if await self._check_easy_apply_success(page):
+            return True
+
+        # Check if drawer closed completely AND job page now shows Applied
+        drawer = await self._get_chatbot_container(page)
+        if not drawer and await self._check_already_applied(page):
+            return True
+
+        # Check terminal bot messages inside drawer
+        completion_phrases = [
+            "thank you for applying",
+            "application submitted",
+            "successfully applied",
+            "your response has been",
+            "response has been saved",
+            "we have received your application",
+            "applied to this job",
+        ]
+        try:
+            msgs = await scope.query_selector_all(".botMsg span, .botMsg, .apply-message")
+            for m in reversed(msgs):
+                if await m.is_visible():
+                    t = (await m.inner_text() or "").strip().lower()
+                    if any(p in t for p in completion_phrases):
+                        return True
+        except Exception:
+            pass
+        return False
+
     async def _execute_path_2_questionnaire(
         self,
         page: Page,
@@ -535,52 +640,60 @@ class NaukriAutoApplyEngine:
         timestamp: str,
         job_info: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Iteratively answer screening questions in the Naukri chatbot/drawer."""
-        logger.info("Executing Path 2: Answering in-app screening questions...")
+        """Iteratively answer screening questions in the Naukri recruiter chatbot/drawer."""
+        logger.info("Executing Path 2: Answering in-app screening questions in Naukri Chatbot...")
         answered_questions = []
-
-        # Find active modal or drawer container
-        modal_container = None
-        for sel in [".chatbot-container", ".chatbot_Drawer", "form#chatbot-form", "div[class*='chatbot']", ".apply-dialog", ".qna-container"]:
-            try:
-                cand = await page.query_selector(sel)
-                if cand and await cand.is_visible():
-                    modal_container = cand
-                    break
-            except Exception:
-                pass
-        scope = modal_container or page
+        scope = await self._get_chatbot_container(page) or page
+        prev_q = ""
 
         max_steps = 15
         for step in range(max_steps):
-            await asyncio.sleep(1.5)
+            # Re-bind scope if container re-rendered; break cleanly if drawer closed after answering
+            live_container = await self._get_chatbot_container(page)
+            if not live_container:
+                logger.info("Chatbot drawer closed after previous answer. Verifying submission confirmation...")
+                await asyncio.sleep(1.5)
+                break
+            scope = live_container
 
-            # Check if finished
-            if await self._check_easy_apply_success(page):
-                logger.info("Questionnaire submitted and verified successfully!")
+            # Wait for typing indicator to finish & new question to stabilize
+            q_text = await self._wait_for_chatbot_settle(page, scope, prev_question=prev_q, timeout=6.5)
+            if q_text == "__CHATBOT_COMPLETED__" or await self._is_chatbot_completed(page, scope):
+                logger.info("Path 2 Questionnaire submitted and verified successfully!")
                 break
 
-            if dry_run and step >= 3:
-                logger.info("DRY-RUN MODE: Form questionnaire populated. Final submission skipped.")
+            if dry_run and step >= 2:
+                logger.info("DRY-RUN MODE: Path 2 chatbot populated cleanly. Halting before final submission.")
                 break
 
-            # Find active question prompt text inside modal scope
-            q_text = await self._get_current_question_text(scope)
             logger.info(f"Questionnaire Step {step + 1} Prompt: '{q_text}'")
 
             # 1. Check for Radio Buttons or Clickable Chips inside scope
             chips = await scope.query_selector_all(
                 ".ssrc__radio-btn-container, label.ssrc__label, .singleselect-radiobutton-container label, "
-                ".chips-wrap span, .chip, label.radio-label, .options-wrap button, .radio-btn-container label, .quick-reply-btn"
+                ".chips-wrap span, .chip, label.radio-label, .options-wrap button, .radio-btn-container label, "
+                ".quick-reply-btn, .chatbot_ListItem label"
             )
             visible_chips = []
             chip_texts = []
             for c in chips:
-                if await c.is_visible():
-                    txt = (await c.inner_text()).strip()
-                    if txt and txt not in chip_texts and txt.lower() != "skip this question":
-                        visible_chips.append(c)
-                        chip_texts.append(txt)
+                try:
+                    if await c.is_visible():
+                        txt = (await c.inner_text()).strip()
+                        if txt and txt not in chip_texts and txt.lower() not in ("skip this question", "skip"):
+                            visible_chips.append(c)
+                            chip_texts.append(txt)
+                except Exception:
+                    pass
+
+            # 2. Check for Text Inputs (standard input/textarea OR Naukri contenteditable div.textArea)
+            ce_input = await scope.query_selector(
+                "div.textArea[contenteditable='true']:visible, [id^='userInput'][contenteditable='true']:visible, [contenteditable='true']:visible"
+            )
+            std_text_input = await scope.query_selector(
+                "input[type='text']:visible, textarea:visible, input[type='number']:visible, input[class*='input']:visible"
+            )
+            has_text_box = bool(ce_input or std_text_input)
 
             # Resolve answer via Profile Repository + ScreeningQuestionAgent (LLM inference)
             field_kind = "choice" if visible_chips else "text"
@@ -592,7 +705,7 @@ class NaukriAutoApplyEngine:
                 job_info=job_info,
             )
 
-            # If agent inferred via LLM on candidate's behalf, mark it for dashboard review
+            # Mark LLM-inferred answers for candidate review in Action Center
             if agent_res.get("capable") and agent_res.get("needs_human_review"):
                 try:
                     j_id = (job_info or {}).get("job_id") or str(abs(hash(q_text)))
@@ -612,16 +725,13 @@ class NaukriAutoApplyEngine:
                 except Exception as rev_err:
                     logger.debug(f"Could not log AI review item: {rev_err}")
 
-            # If agent is incapable of answering reliably, flag to dashboard and pause application
-            if not agent_res.get("capable", False) and not (dry_run and step >= 2):
+            # Flag incapable questions and pause before submitting incomplete form
+            if not agent_res.get("capable", False):
                 logger.warning(
                     f"[INCAPABLE/FLAGGED] Unknown question: '{q_text}' (Choices: {chip_texts}). "
                     f"Pausing application and queuing for candidate input."
                 )
-                settings.SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
-                proof = settings.SCREENSHOTS_DIR / f"naukri_missing_answers_{timestamp}.png"
-                await page.screenshot(path=str(proof))
-
+                proof = await self._capture_naukri_screenshot(page, f"naukri_missing_answers_{timestamp}")
                 try:
                     j_id = (job_info or {}).get("job_id") or str(abs(hash(q_text)))
                     self.pending_mgr.add_pending_question(
@@ -632,7 +742,7 @@ class NaukriAutoApplyEngine:
                         location=(job_info or {}).get("location", "Pune, India"),
                         question=q_text,
                         choices=chip_texts,
-                        proof_screenshot=str(proof),
+                        proof_screenshot=proof,
                         platform="naukri",
                         reasoning=agent_res.get("reasoning"),
                     )
@@ -645,15 +755,15 @@ class NaukriAutoApplyEngine:
                     "message": f"Paused: Question '{q_text}' flagged for your answer in Dashboard.",
                     "missing_question": q_text,
                     "choices": chip_texts,
-                    "proof_screenshot": str(proof),
+                    "proof_screenshot": proof,
                     "dry_run": dry_run,
                 }
 
-            best_answer = agent_res.get("answer") or ""
+            best_answer = str(agent_res.get("answer") or "").strip()
+            interacted = False
+
             if visible_chips and best_answer:
                 logger.info(f"Available options: {chip_texts} -> Selected: '{best_answer}'")
-
-                # Robust click with fuzzy/substring match
                 target_chip = None
                 for chip in visible_chips:
                     txt = (await chip.inner_text()).strip()
@@ -666,49 +776,94 @@ class NaukriAutoApplyEngine:
                 if target_chip:
                     await target_chip.click(force=True)
                     answered_questions.append({"question": q_text, "answer": best_answer, "type": "choice"})
-                await asyncio.sleep(1)
+                    interacted = True
+                await asyncio.sleep(0.8)
+                curr_after_chip = await self._get_current_question_text(scope)
+                if curr_after_chip and curr_after_chip != q_text and curr_after_chip != "Screening Question":
+                    logger.info("Radio/chip click auto-advanced chatbot to next prompt.")
+                    prev_q = q_text
+                    continue
 
-            # 2. Check for Textarea or Text Input inside scope
-            text_input = await scope.query_selector(
-                "input[type='text']:visible, textarea:visible, input[type='number']:visible, input[class*='input']:visible"
-            )
-            if text_input and not visible_chips:
-                answer = best_answer or self.profile_repo.get_answer(q_text, is_dubai=is_dubai)
-                if answer:
-                    logger.info(f"Formulating text answer for '{q_text}': '{answer}'")
-                    await text_input.fill(answer)
-                    answered_questions.append({"question": q_text, "answer": answer, "type": "text"})
-                    await asyncio.sleep(0.5)
+            elif has_text_box and best_answer:
+                logger.info(f"Formulating chat text answer for '{q_text}': '{best_answer}'")
+                if ce_input:
+                    await ce_input.scroll_into_view_if_needed()
+                    await ce_input.click(force=True)
+                    await page.keyboard.press("Control+A")
+                    await page.keyboard.press("Backspace")
+                    await page.keyboard.type(best_answer, delay=15)
+                elif std_text_input:
+                    await std_text_input.fill(best_answer)
+                answered_questions.append({"question": q_text, "answer": best_answer, "type": "text"})
+                interacted = True
+                await asyncio.sleep(0.5)
 
             # 3. Check for Checkboxes inside scope
             checkboxes = await scope.query_selector_all("input[type='checkbox']:visible")
             for cb in checkboxes:
-                if not await cb.is_checked():
-                    await cb.check()
-                    logger.info("Checked required questionnaire confirmation box.")
+                try:
+                    if not await cb.is_checked():
+                        await cb.check()
+                        logger.info("Checked required questionnaire confirmation box.")
+                        interacted = True
+                except Exception:
+                    pass
 
-            # Click Next / Submit / Send / Save
-            next_btn = await scope.query_selector(
-                "div.sendMsg, .sendMsgbtn_container, div:has-text('Save'), button:has-text('Save'), "
-                "button:has-text('Save & Next'), button:has-text('Next'), button:has-text('Submit'), "
-                "button:has-text('Send'), span.send-btn, button[type='submit'], .quick-reply-btn"
-            )
-            if next_btn and await next_btn.is_visible():
+            prev_q = q_text
+
+            # Stop BEFORE clicking final submit in dry_run if we already populated step 0/1
+            if dry_run and step >= 1:
+                logger.info("DRY-RUN MODE: Populated screening prompt without sending live submission.")
+                break
+
+            # Click Save / Send / Next / Submit (respect .send:not(.disabled) so we never click disabled Save)
+            next_btn = None
+            for btn_sel in [
+                ".send:not(.disabled) .sendMsg",
+                "button:has-text('Save'):not([disabled])",
+                "button:has-text('Save & Next')",
+                "button:has-text('Next')",
+                "button:has-text('Submit')",
+                "button:has-text('Send')",
+                "span.send-btn",
+                "button[type='submit']",
+            ]:
+                try:
+                    cand = await scope.query_selector(btn_sel)
+                    if cand and await cand.is_visible():
+                        next_btn = cand
+                        break
+                except Exception:
+                    pass
+
+            if next_btn:
                 await next_btn.click(force=True)
                 await asyncio.sleep(1.5)
-            else:
+            elif interacted and has_text_box:
                 await page.keyboard.press("Enter")
-                await asyncio.sleep(1)
+                await asyncio.sleep(1.2)
+            else:
+                # No active button or input progression detected
+                await asyncio.sleep(1.0)
+                if not await self._detect_in_app_questionnaire(page):
+                    break
 
+        # Final settle wait to catch completion banner or drawer dismissal
+        await asyncio.sleep(2.0)
         proof_p2 = await self._capture_naukri_screenshot(page, f"naukri_path2_verified_{timestamp}")
-        confirmed = dry_run or await self._check_easy_apply_success(page) or await self._check_already_applied(page)
+        confirmed = (
+            dry_run
+            or await self._is_chatbot_completed(page, scope)
+            or await self._check_easy_apply_success(page)
+            or await self._check_already_applied(page)
+        )
         return {
             "path": "path_2_in_app_questionnaire",
             "status": "applied" if confirmed else "failed",
             "message": (
-                f"Successfully completed {len(answered_questions)} screening questions and confirmed application."
+                f"Successfully answered {len(answered_questions)} screening question(s) in Naukri chatbot."
                 if confirmed
-                else f"Answered {len(answered_questions)} screening questions, but Naukri did not display confirmation."
+                else f"Answered {len(answered_questions)} question(s), but Naukri did not confirm submission."
             ),
             "questions_answered": answered_questions,
             "proof_screenshot": proof_p2,
@@ -716,8 +871,15 @@ class NaukriAutoApplyEngine:
         }
 
     async def _get_current_question_text(self, scope) -> str:
-        """Extract the text of the latest question asked by the Naukri chatbot/modal."""
+        """Extract the text of the latest active question asked by the Naukri chatbot/modal."""
+        greeting_ignores = (
+            "thank you for showing interest",
+            "kindly answer all the recruiter",
+            "answer all the recruiter's questions",
+        )
         selectors = [
+            "li.botItem:not(.loader) .botMsg span",
+            "li.botItem:not(.loader) .botMsg",
             ".botMsg.msg span",
             ".botMsg.msg",
             "div[class*='botMsg'] span",
@@ -728,26 +890,32 @@ class NaukriAutoApplyEngine:
             ".question-title",
             ".quesText",
             ".bot-question-text",
-            "div[class*='bot-'] p",
             "div[class*='botMessage']",
             ".msg-text",
             ".bot-question",
-            "div[class*='question']",
             ".ques-title",
-            "form .title",
         ]
         for sel in selectors:
             try:
                 elements = await scope.query_selector_all(sel)
                 for el in reversed(elements):
                     if await el.is_visible():
+                        # Skip typing indicator dots
+                        in_loader = await el.evaluate("node => !!node.closest('li.loader, #typing')")
+                        if in_loader:
+                            continue
                         txt = (await el.inner_text()).strip()
-                        if txt and len(txt) > 3 and not any(txt.lower().startswith(x) for x in ["posted:", "openings:", "applicants:", "apply", "save"]):
-                            return txt
+                        t_low = txt.lower()
+                        if not txt or len(txt) <= 3:
+                            continue
+                        if any(g in t_low for g in greeting_ignores):
+                            continue
+                        if any(t_low.startswith(x) for x in ["posted:", "openings:", "applicants:", "apply", "save"]):
+                            continue
+                        return txt
             except Exception:
                 pass
 
-        # Fallback to general label only if not an option label
         try:
             labels = await scope.query_selector_all("label:not(.radio-label):not(.checkbox-label):not(.ssrc__label)")
             for el in reversed(labels):
